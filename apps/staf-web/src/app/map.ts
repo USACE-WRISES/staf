@@ -15,7 +15,9 @@ import L from 'leaflet'
 import { START } from './markup'
 
 const USGS_TOPO_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}'
-const USGS_IMAGERY_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}'
+// the orthoimagery alone: USGS retired the imagery-with-labels service (USGSImageryTopo answered
+// "not found" on 2026-11-19, and the basemap server no longer lists it)
+const USGS_IMAGERY_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'
 const USGS_HYDRO_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile/{z}/{y}/{x}'
 const USGS_ATTR = 'USGS The National Map'
 
