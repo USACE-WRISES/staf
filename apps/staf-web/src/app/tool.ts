@@ -10,8 +10,8 @@ import type { DeepWorksheet } from '../tools/deep/worksheet'
 import type { EasiWorksheet } from '../tools/easi/worksheet'
 import type { SfariWorksheet } from '../tools/sfari/worksheet'
 import { Basin } from './basin'
-import { assessPane, type Covering, coveringRefs, currentLifecycle, defaultRefFor, entryLifecycle, loadRef, parseAssessmentRef,
-  refExists, refToAdopt } from './deepAssess'
+import { assessPane, type Covering, coveringRefs, defaultRefFor, entryLifecycle, type ListedVersion, listedVersions, loadRef,
+  parseAssessmentRef, refExists, refToAdopt } from './deepAssess'
 import { draftNotice, lifecycleStatus, REGIONS_OFF_AT_START, versionOf } from './deepStatus'
 import { changeDialog } from './deepChange'
 import { esc, flowLoading, FLOW_ZOOM, identifyPane, legend, readout, START, type ToolKey, zoomCue } from './markup'
@@ -25,10 +25,9 @@ import { shownTool } from './shell'
 import { type Networks, StreamLayers } from './streams'
 import { flowlineAt, type FlowlineRecord } from '../engine/bundle'
 import { registerDownload } from '../files/download'
-import { CLEARS, newDialog, openedDialog } from '../session/dialogs'
+import { CLEARS, newDialog, notOpenedDialog, openedDialog } from '../session/dialogs'
 import { readText } from '../session/file'
 import { stateFingerprint, UnsavedGuard } from '../session/guard'
-import { scenarioNotes } from '../session/opened'
 import { removeModal, showModal, whenModalClosed } from '../shared/modal'
 import { resolveSiteRegions } from '../engine/ecoregion'
 
@@ -82,10 +81,18 @@ export class Tool {
   private selectedRef: string | null = null
   private loaded: Record<string, any> | null = null
   /** The Draft notice (app.py _draft, owner 2026-10-14): accepted once per page load; what runs on
-   * Use the Draft; the site (its delineation) the automatic pick already asked about. */
+   * Use the Draft, whether a file being opened asked (``open``) and the notice itself; the site (its
+   * delineation) the automatic pick already asked about. */
   private draftAccepted = false
-  private draftPending: (() => void) | null = null
+  private draftPending: { run: () => void, open: boolean, el: HTMLElement } | null = null
   private draftAskedFor: unknown = null
+  /** the lookup of the assessments that cover the site: a later one, an opened file or Clear ends an earlier one */
+  private resolveGen = 0
+  /** DEEP's Open under way: a later Open, or Clear, ends an earlier one before it reaches the page */
+  private openGen = 0
+  /** what the page holds: a file going on it, or Clear, makes a new one. A choice of assessment still
+   * being read for the page as it was (a link, Change, Use the Draft) does not land on the new one */
+  private pageEpoch = 0
   /** Draft is on in the map's legend (app.py drafts_shown, posted by coverage.js) */
   private draftsShown = false
   /** the pick was ready at the last change (its regions were asked for then) */
@@ -405,8 +412,19 @@ export class Tool {
     this.selectedRef = null
     this.loaded = null
     this.covering = []
+    this.resolveGen += 1               // a lookup still under way was for the site just cleared
+    this.openGen += 1                  // and so was an Open, or a choice of assessment, still under way
+    this.pageEpoch += 1
+    this.draftPending = null
     this.setStep('identify')
     removeModal()
+  }
+
+  /** A Draft's notice still up, and what waits on it, dropped: the page it asked about is being replaced. */
+  private dropDraftNotice(): void {
+    const up = this.draftPending
+    this.draftPending = null
+    if (up?.el.isConnected) removeModal()
   }
 
   // ------------------------------------------------------------------- the assessment file
@@ -455,15 +473,6 @@ export class Tool {
    * Without this the worksheet would be restored with no site under it. */
   private restoreSite(d: Record<string, any>, center: [number, number] | null = null): void {
     if (!this.basin!.restore(d, center, true)) throw new OpenStop('the saved site could not be drawn on the map')
-  }
-
-  /** The scenarios the reader left out of a file, as lines for sayOpened (never a reason not to open). */
-  private scenarioLines(text: string, scenarios: unknown): string[] {
-    try {
-      return scenarioNotes(text, scenarios)
-    } catch {
-      return []
-    }
   }
 
   /** The report being prepared will not open (each app.py _cancel_report). */
@@ -651,37 +660,80 @@ export class Tool {
     this.sayOpened(opened.notes)
   }
 
-  /** DEEP's _load_session: the site, its source and the assessment as saved (a site whose source was never
-   * resolved is resolved again), every scenario's values; the desktop values are computed again; the
-   * worksheet shows when the file carries an assessment, else the Basin step. */
-  private async openDeep(text: string): Promise<void> {
-    const ws = await this.loadDeep()
-    const [s, sf] = await Promise.all([import('../session/deep'), import('../session/sfari')])
-    const st = s.load(text)
-    // today's status of the same version (app.py _with_current_lifecycle), then a Draft's notice;
-    // Cancel leaves the work on screen as it is
-    if (Object.keys(st.assessment).length) {
-      const life = await currentLifecycle(this.data.src, s.sessionRef(st, st.assessment), st.assessment).catch(() => null)
-      if (life && life !== lifecycleStatus(st.assessment)) st.assessment = { ...st.assessment, lifecycle: life }
+  /** What the library says of the assessment an opened file names (session/deepOpened.ts LibraryFacts):
+   * the versions it lists, and the published bundle of the one the file's content is. With the library
+   * out of reach it says nothing (``read`` false), and Open says so. */
+  private async libraryFacts(raw: Record<string, any>): Promise<import('../session/deepOpened').LibraryFacts> {
+    if (!Object.keys(raw).length) return { read: true, versions: [], published: null }
+    const { copyVersion, namedOf } = await import('../session/deepOpened')
+    const id = namedOf(raw).id
+    let versions: ListedVersion[]
+    try {
+      versions = await listedVersions(this.data.src, id)
+    } catch {
+      return { read: false, versions: [], published: null }
     }
-    const notes = this.scenarioLines(text, st.scenarios)
+    const v = copyVersion(raw, versions)
+    const published = v ? await loadRef(this.data.src, `${id}@v${v.version}`).catch(() => null) : null
+    return { read: true, versions, published }
+  }
+
+  /** DEEP's _load_session: the site, its source and the assessment as saved (a site whose source was never
+   * resolved is resolved again), every scenario's values; the desktop values are computed again for the
+   * metrics left with none; the worksheet shows when the file carries an assessment, else the Basin step.
+   * The file's assessment is held against the library before anything is scored (session/deepOpened.ts):
+   * the Shiny DEEP takes the file's word for which published version it holds. One that is not what the
+   * file says it is, is not opened, and the reason stays up in a dialog. */
+  private async openDeep(text: string): Promise<void> {
+    // (Open waits on the worksheet's code and on the library: a file chosen after this one, or Clear,
+    // meanwhile, is what the page is to hold, and this Open stops before it changes anything)
+    const mine = ++this.openGen
+    const ws = await this.loadDeep()
+    const [s, sf, { deepOpened }, { drawCheck }] = await Promise.all([import('../session/deep'), import('../session/sfari'),
+      import('../session/deepOpened'), import('../tools/deep/worksheet')])
+    const st = s.load(text)
+    let opened: ReturnType<typeof deepOpened>
+    try {
+      const library = await this.libraryFacts(st.assessment)
+      if (mine !== this.openGen) return
+      opened = deepOpened(text, st, library)
+    } catch (err) {
+      // an assessment that could not be held against the library is not opened on trust
+      console.warn('DEEP: the saved assessment could not be checked', err)
+      throw new Error('the saved assessment could not be checked.')
+    }
+    if (mine !== this.openGen) return
+    if (opened.stop) {
+      this.cancelReport()             // a report being prepared must not take the reason's place
+      showModal(notOpenedDialog(opened.stop))
+      return
+    }
     this.siteDrawable(st.delineation)
-    // (the file goes on the page once a Draft's notice is accepted, after Open itself has returned: a
-    // failure then is said here)
-    this.throughDraftNotice(st.assessment, () => {
+    try {
+      // everything the worksheet would draw and write for the file, made once off the page
+      drawCheck(this.data, Object.keys(opened.assessment).length ? opened.assessment : null, st.delineation, opened.scenarios)
+    } catch (err) {
+      console.warn('DEEP: the saved assessment cannot be shown', err)
+      throw new Error('the saved assessment cannot be shown.')
+    }
+    const file = { ...st, assessment: opened.assessment, scenarios: opened.scenarios }
+    // a Draft's notice first; Cancel leaves the work on screen as it is. (The file goes on the page once
+    // the notice is accepted, after Open itself has returned: a failure then is said here.)
+    this.throughDraftNotice(opened.assessment, () => {
+      if (mine !== this.openGen) return
       try {
-        this.restoreDeep(ws, s, sf, st, notes)
+        this.restoreDeep(ws, s, sf, file, opened.notes, opened.ref)
       } catch (err) {
         notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
         this.guard.soon()
       }
-    })
+    }, true)
   }
 
   /** _restore_session: an opened file's site, its assessment and its scenarios on screen; ``notes``
-   * are what Open left out of its scenarios. */
+   * are what Open says about the file, ``ref`` the version its assessment is (Basin's Change marks it). */
   private restoreDeep(ws: Awaited<ReturnType<Tool['loadDeep']>>, s: typeof import('../session/deep'),
-    sf: typeof import('../session/sfari'), st: ReturnType<typeof import('../session/deep').load>, notes: string[]): void {
+    sf: typeof import('../session/sfari'), st: ReturnType<typeof import('../session/deep').load>, notes: string[], ref: string | null): void {
     let d = st.delineation
     const point = s.savedLookupPoint(d, sf.comid, (a) => a.anchorKind === 'hrSurrogate')
     let anchor: Record<string, any> | null = d.siteAnchor ?? null
@@ -694,12 +746,15 @@ export class Tool {
     this.putOnPage(() => {
       this.cancelReport()
       this.basin!.invalidate()
+      this.resolveGen += 1             // a lookup still under way was for the site the file replaces
+      this.pageEpoch += 1              // and so was a choice of assessment still being read
+      this.dropDraftNotice()           // and a Draft's notice the page raised for itself
       this.loaded = null
       this.selectedRef = null
       this.covering = []
       if (Object.keys(raw).length) {
         this.loaded = raw
-        this.selectedRef = s.sessionRef(st, raw)
+        this.selectedRef = ref
       }
       if (Object.keys(d).length) this.restoreSite(d)
       this.identify!.restore(point, anchor, point ? [point[0], point[1]] : null, (c) => this.findReach(c))
@@ -762,14 +817,19 @@ export class Tool {
   /** _load_ref_into_state: the version loaded, its values empty, the scenarios reset. A Draft waits for
    * its notice: false then (the notice is showing), and when the load failed. */
   private async loadRefIntoState(ref: string, quiet = false): Promise<boolean> {
+    // (the choice is for the page as it is now: a file opened, or Clear, while the version is read ends it)
+    const epoch = this.pageEpoch
     let la: Record<string, any>
     try {
       la = await loadRef(this.data.src, ref)
     } catch (err) {
+      if (epoch !== this.pageEpoch) return false
       notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
       return false
     }
+    if (epoch !== this.pageEpoch) return false
     return this.throughDraftNotice(la, () => {
+      if (epoch !== this.pageEpoch) return
       this.loaded = la
       this.selectedRef = ref
       this.deep?.assessmentLoaded()
@@ -779,26 +839,36 @@ export class Tool {
   }
 
   /** app.py _through_draft_notice: run ``proceed`` now, unless ``raw`` is a Draft not yet accepted this
-   * visit: then show the notice, and Use the Draft runs it. True when it ran now. */
-  private throughDraftNotice(raw: Record<string, any> | null, proceed: () => void): boolean {
+   * visit: then show the notice, and Use the Draft runs it. True when it ran now. ``open``: the notice
+   * is for a file being opened. The page's own notice (a lookup for the site that was on the page,
+   * landing late) never takes its place: Use the Draft would then take the page's Draft, and the file
+   * would never open, with nothing said. */
+  private throughDraftNotice(raw: Record<string, any> | null, proceed: () => void, open = false): boolean {
     if (this.draftAccepted || lifecycleStatus(raw ?? {}) !== 'draft') {
       proceed()
       return true
     }
+    const up = this.draftPending
+    if (!open && up?.open && up.el.isConnected) return false
     this.cancelReport()               // a finishing report must not replace the notice
-    this.draftPending = proceed
     const r = raw ?? {}
-    showModal(draftNotice(r.assessmentName || r.assessmentId || '', versionOf(r)))
+    const el = showModal(draftNotice(r.assessmentName || r.assessmentId || '', versionOf(r)))
+    const pending = { run: proceed, open, el }
+    this.draftPending = pending
+    // Cancel answers the notice: nothing waits on it any more
+    el.addEventListener('hidden.bs.modal', () => {
+      if (this.draftPending === pending) this.draftPending = null
+    }, { once: true })
     return false
   }
 
   /** app.py _draft_accepted */
   private draftAccept(): void {
-    const proceed = this.draftPending
+    const pending = this.draftPending
     this.draftPending = null
     this.draftAccepted = true
     removeModal()
-    proceed?.()
+    pending?.run()
   }
 
   /** app.py _use_draft: Basin's Use the Draft, the Draft that covers the site, through the notice. */
@@ -827,9 +897,12 @@ export class Tool {
     this.linkRead = true
     const [aid, req] = parseAssessmentRef(this.linkedAssessment)
     if (!aid) return
+    // (the link is for the page as it opened: a file opened, or Clear, while the version is read ends it)
+    const epoch = this.pageEpoch
     const src = this.data.src
     const requested = req !== null ? `${aid}@v${req}` : null
     const resolved = requested && await refExists(src, requested).catch(() => false) ? requested : await defaultRefFor(src, aid).catch(() => null)
+    if (epoch !== this.pageEpoch) return
     if (!resolved) {
       notify(`Could not open the linked assessment ${pyRepr(aid)}.`, { type: 'error', seconds: 8 })
       return
@@ -838,11 +911,14 @@ export class Tool {
     try {
       la = await loadRef(src, resolved)
     } catch (err) {
+      if (epoch !== this.pageEpoch) return
       notify(`Could not open the linked assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 8 })
       return
     }
+    if (epoch !== this.pageEpoch) return
     // a linked Draft opens after its notice; Cancel opens DEEP with nothing loaded
     this.throughDraftNotice(la, () => {
+      if (epoch !== this.pageEpoch) return
       this.loaded = la
       this.selectedRef = resolved
       this.focusOnce = true
@@ -862,16 +938,24 @@ export class Tool {
     const lat = pt ? pt[0] : d.snapped_lat
     const lon = pt ? pt[1] : d.snapped_lon
     if (lat == null || lon == null || !this.regionSource) return
+    // (each wait below can outlast the site it was for: a later lookup, an opened file or Clear ends this one)
+    const gen = ++this.resolveGen
+    const epoch = this.pageEpoch
     this.regions ??= this.regionSource()
     const features = await this.regions.catch(() => [])
-    this.covering = await coveringRefs(this.data.src, features as any[], lat, lon).catch(() => [])
+    if (gen !== this.resolveGen) return
+    const covering = await coveringRefs(this.data.src, features as any[], lat, lon).catch(() => [])
+    if (gen !== this.resolveGen) return
+    this.covering = covering
     // a Draft only while Draft is on in the legend, asked about once per site (app.py _resolve_assessment)
     const ref = refToAdopt(this.selectedRef, this.covering, this.draftsShown)
     const la = ref ? await loadRef(this.data.src, ref).catch(() => null) : null
+    if (gen !== this.resolveGen) return
     if (ref && la) {
       const site = this.basin?.delin ?? null
       const draft = this.covering.some((e) => e.defaultRef === ref && entryLifecycle(e) === 'draft')
       const adopt = () => {
+        if (epoch !== this.pageEpoch) return     // (Use the Draft on a notice raised for a page since replaced)
         this.loaded = la
         this.selectedRef = ref
         this.deep?.assessmentLoaded()

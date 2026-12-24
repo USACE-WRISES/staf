@@ -32,4 +32,13 @@ export function openedDialog(notes: string[]): Tag {
   })
 }
 
+/** Why Open did not open a file (session/deepOpened.ts: an assessment DEEP cannot account for), one
+ * paragraph a line, with OK. A dialog, since the reason takes longer to read than a notice stays up. */
+export function notOpenedDialog(lines: string[]): Tag {
+  return modal(h.div(...lines.map((n) => h.p(n)), h.p('Nothing was opened, and the file itself is unchanged.', { class: 'staf-opened-kept' }), { class: 'staf-opened' }), {
+    title: 'File not opened', easyClose: true, size: 'm', bodyClass: 'staf-dialog',
+    footer: modalButton('OK', 'sfari-btn primary staf-btn'),
+  })
+}
+
 export { h }

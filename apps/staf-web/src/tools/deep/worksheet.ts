@@ -126,8 +126,10 @@ export class DeepWorksheet {
   private fieldForms: { la: unknown, ref: string, measured: unknown, delin: unknown, bytes: Uint8Array, url: string | null } | null = null
   private previewBusy = false
 
-  constructor(private host: DeepHost) {
-    this.registerDownloads()
+  /** ``offPage``: a worksheet that draws nothing on the page and takes over none of its downloads, for
+   * Open's check of a file (drawCheck). */
+  constructor(private host: DeepHost, private offPage = false) {
+    if (!offPage) this.registerDownloads()
   }
 
   // ---------------------------------------------------------------- the report
@@ -351,7 +353,7 @@ export class DeepWorksheet {
   }
 
   private el(id: string): HTMLElement | null {
-    return document.getElementById(`deep-${id}`)
+    return this.offPage ? null : document.getElementById(`deep-${id}`)
   }
 
   private shown(): boolean {
@@ -368,7 +370,7 @@ export class DeepWorksheet {
     this.computeGen += 1
     this.computing = false
     this.currentFn = 0
-    removeNotification('deep_compute')
+    if (!this.offPage) removeNotification('deep_compute')
   }
 
   // ---------------------------------------------------------------- the assessment file
@@ -398,8 +400,52 @@ export class DeepWorksheet {
   restore(scenarios: Rec | null): void {
     this.reset()
     const sset = scenarioSet(scenarios)
+    // (a scenario the file gave no values, Existing Conditions where the file has no entry for it, holds
+    // none: Save writes it so, as it writes a scenario with nothing entered, and not as a scenario with no
+    // state at all, which Open would say again each time)
+    for (const s of sset.items) {
+      if (s.state === null || typeof s.state !== 'object' || Array.isArray(s.state)) s.state = { measured_values: {} }
+    }
     this.scenarios = sset
     this.measured = copy(sset.current.state?.measured_values ?? {})
+  }
+
+  /** Everything the worksheet draws and writes for what it holds, each scenario in turn, made and thrown
+   * away: every function's page, the list, the rail, the scenario bar, the report and its files, Get
+   * Forms' lists, the comparison and the file Save writes. Open makes it once off the page (drawCheck),
+   * so a file that would stop one of them part way is refused before the page changes. */
+  drawAll(): void {
+    const s = this.scenarios
+    const shown = s.active
+    const la = this.host.loaded()
+    const d = this.host.delin()
+    for (const item of [...s.items]) {
+      this.switchScenario(item.id)
+      const n = Math.max(1, this.walk().length)
+      for (let i = 0; i < n; i++) {
+        this.currentFn = i
+        outputHtml(this.panel())
+      }
+      this.currentFn = 0
+      outputHtml(this.nav())
+      outputHtml(this.rail())
+      outputHtml(this.scenarioBar())
+      if (!la) continue
+      const [sc] = this.scored()
+      const dd = d ?? {}
+      const dl = dd.delineation ?? {}
+      const summary = h.div(summaryBlock(summaryRows({ app: 'DEEP', reachName: dl.gnis_name, reachLengthFt: dl.reach_length_ft,
+        drainageAreaSqkm: dl.drainage_area_sqkm, streamOrder: dl.stream_order, regions: regionsForL3(null) }), reportScenario(s)))
+      outputHtml(reportModal({ delin: dd, la, sc, measured: this.measured, minimap: '', summary, title: this.reportTitle(), hasCalculator: true }))
+      buildCsv(dd, la, this.measured, sc, null)
+      buildGeojson(dd, la, sc, null, this.measured)
+      outputHtml(formsModal(true, ffSite(la, this.host.ref(), d), this.formsStatus(), ffTable(la, this.measured, false), null))
+      for (const ext of ['csv', 'geojson', 'pdf']) reportFilename(la, scenarioSuffix(s), ext)
+    }
+    if (s.hasAlternatives()) outputHtml(compareDialog(this.comparison()))
+    this.switchScenario(shown)
+    this.saveText(d, la, null)
+    this.workFingerprint(d)
   }
 
   /** An assessment adopted or changed (_load_ref_into_state): its values start empty. */
@@ -644,11 +690,14 @@ export class DeepWorksheet {
     removeNotification('deep_compute')
     if (!res) return
     this.desktopFill = [key, copy(res)]
+    // a metric with no value takes the desktop one. Not one its assessor emptied (a value typed over and
+    // taken out again is theirs, ``origin`` "field"): a file opened again reads as it was saved
+    const open = (cur: Rec) => (cur.value === null || cur.value === undefined || cur.value === '') && !cur.na && cur.origin !== 'field'
     const mvs = { ...this.measured }
     let n = 0
     for (const [mid, entry] of Object.entries(res)) {
       const cur = mvs[mid] ?? {}
-      if ((cur.value === null || cur.value === undefined || cur.value === '') && !cur.na) {
+      if (open(cur)) {
         mvs[mid] = floatKeys({ ...cur, ...entry }, 'value')
         n += 1
       }
@@ -657,7 +706,7 @@ export class DeepWorksheet {
       let filled = false
       for (const [mid, entry] of Object.entries(res)) {
         const cur = mv[mid] ?? {}
-        if ((cur.value === null || cur.value === undefined || cur.value === '') && !cur.na) {
+        if (open(cur)) {
           mv[mid] = floatKeys({ ...cur, ...copy(entry) }, 'value')
           filled = true
         }
@@ -886,3 +935,16 @@ export class DeepWorksheet {
 }
 
 type WorksheetFieldForms = { la: unknown, ref: string, measured: unknown, delin: unknown, bytes: Uint8Array, url: string | null } | null
+
+/** Open's check that a file can be shown whole: a worksheet made off the page for the file's assessment,
+ * site and scenarios, which draws and writes everything once (drawAll). Throws where the worksheet on
+ * the page would have stopped part way with nothing said; the page is not touched. */
+export function drawCheck(data: PrefillData, la: Bundle | null, delin: Rec | null, scenarios: Rec | null): void {
+  const d = delin && Object.keys(delin).length ? delin : null
+  const ws = new DeepWorksheet({
+    data, step: () => 'measure', delin: () => d, engineState: () => null, engineLine: () => '', lookupStatus: () => '',
+    sourceReady: () => false, loaded: () => la, ref: () => null, setStep: () => {},
+  }, true)
+  ws.restore(scenarios)
+  ws.drawAll()
+}

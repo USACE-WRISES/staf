@@ -103,15 +103,6 @@ export function load(text: string): Loaded {
   }
 }
 
-/** _session_ref: the "id@vN" a restored session was scored against, or null. */
-export function sessionRef(st: { provenance?: Obj | null }, raw: Obj | null): string | null {
-  const prov = (st ?? {}).provenance ?? {}
-  const aid = prov.assessmentId || (raw ?? {}).assessmentId || ''
-  const ver = prov.version || ((raw ?? {}).library ?? {}).version
-  if (!aid) return null
-  return ver ? `${aid}@v${typeof ver === 'number' ? ver : String(ver)}` : String(aid)
-}
-
 const toFloat = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN)
 
 /** _valid_lookup_point */

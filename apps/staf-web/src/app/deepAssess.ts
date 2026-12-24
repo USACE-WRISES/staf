@@ -46,13 +46,23 @@ const asInt = (v: unknown): number | null => {
 }
 
 let catalogP: Promise<Version[]> | null = null
+let docP: Promise<any> | null = null
+
+/** The library's catalog as the release writes it (library.json), read once. */
+function catalogDoc(src: DataSource): Promise<any> {
+  docP ??= (async () => {
+    await src.ready()
+    return JSON.parse(new TextDecoder().decode(await src.bytesOf('library/library.json')))
+  })()
+  docP.catch(() => { docP = null })
+  return docP
+}
 
 /** The catalog's eligible versions (deep_regions.eligible_versions): DEEP's type, a status DEEP runs,
  * Show in DEEP not off, a bundle; the hidden assessments left out. */
 function catalog(src: DataSource): Promise<Version[]> {
   catalogP ??= (async () => {
-    await src.ready()
-    const doc = JSON.parse(new TextDecoder().decode(await src.bytesOf('library/library.json')))
+    const doc = await catalogDoc(src)
     const out: Version[] = []
     const seen = new Set<string>()
     for (const entry of doc.assessments ?? []) {
@@ -88,7 +98,40 @@ function catalog(src: DataSource): Promise<Version[]> {
 /** Forget the catalog read (tests). */
 export function resetCatalog(): void {
   catalogP = null
+  docP = null
   bundles.clear()
+}
+
+/** A version as the library's catalog lists it, whether DEEP offers it or not. */
+export interface ListedVersion {
+  version: number
+  /** the catalog's status word: one DEEP runs (draft, preliminary, certified), or another (under_review, revised, retired) */
+  status: string
+  /** the content digest the catalog records for it, without its ``sha256:``; null when it records none */
+  digest: string | null
+  /** DEEP offers it today: a status it runs, Show in DEEP not off, a bundle, an assessment that is not hidden */
+  offered: boolean
+}
+
+/** Every version the catalog lists for assessment ``aid``, oldest first, offered in DEEP or not (none when
+ * the catalog does not list the assessment). What an opened file's assessment is held against: a version
+ * since withdrawn from DEEP is still a published one. Rejects when the catalog cannot be read. */
+export async function listedVersions(src: DataSource, aid: string): Promise<ListedVersion[]> {
+  const doc = await catalogDoc(src)
+  const offered = new Set((await catalog(src)).filter((v) => v.id === aid).map((v) => v.version))
+  if (typeof aid !== 'string' || !ID_RE.test(aid)) return []
+  // the first DEEP entry with the id, as catalog() reads it
+  const entry = (Array.isArray(doc.assessments) ? doc.assessments : [])
+    .find((e: any) => e?.id === aid && String(e.type || e.assessmentType || 'deep') === 'deep')
+  if (!entry) return []
+  const byNumber = new Map<number, ListedVersion>()
+  for (const raw of Array.isArray(entry.versions) ? entry.versions : []) {
+    const number = asInt(raw?.version)
+    const status = typeof raw?.status === 'string' ? raw.status.trim().toLowerCase() : ''
+    if (number === null || number < 1 || !status || byNumber.has(number)) continue
+    byNumber.set(number, { version: number, status, digest: normDigest(raw.contentDigest), offered: offered.has(number) })
+  }
+  return [...byNumber.keys()].sort((a, b) => a - b).map((n) => byNumber.get(n)!)
 }
 
 function pointInRing(x: number, y: number, ring: number[][]): boolean {
@@ -176,22 +219,6 @@ export async function defaultRefFor(src: DataSource, aid: string): Promise<strin
     if (vs.length) return `${aid}@v${Math.max(...vs)}`
   }
   return null
-}
-
-/** app.py _with_current_lifecycle: the status the library gives an opened file's version today, when it
- * holds the same version with the same content; else null (the file's own status stands). */
-export async function currentLifecycle(src: DataSource, ref: string | null, raw: Record<string, any> | null): Promise<string | null> {
-  if (!ref || !raw || !Object.keys(raw).length) return null
-  const at = ref.lastIndexOf('@v')
-  if (at < 0) return null
-  const v = (await catalog(src)).find((x) => x.id === ref.slice(0, at) && x.version === Number(ref.slice(at + 2)))
-  // session.bundle_digest: the publisher's digest (a library bundle always carries one), else the content
-  // digest, whose code loads only then (the session file's code stays out of the first chunk)
-  const lib = raw.library ?? {}
-  const published = [raw, lib].map((x) => x?.contentDigest || x?.digest || x?.fingerprint).find((d) => d)
-  const digest = published ? String(published) : (await import('../session/deep')).bundleDigest(raw)
-  if (!v || !v.contentDigest || normDigest(digest) !== v.contentDigest) return null
-  return v.status
 }
 
 /** The status of a covering entry's default version (app.py _entry_lifecycle). */
