@@ -303,7 +303,7 @@ function scenarioNotices(raw: Obj, legacy: boolean, accepted: { id: string, name
   if (!legacy && facts.existing === 0) {
     out.push({ kind: 'no-existing', text: 'The file has no entry for Existing Conditions. It is shown with nothing entered.' })
   }
-  if (facts.existing > 1) out.push({ kind: 'existing-repeated', text: 'The file lists Existing Conditions more than once. Its entries are read from the first.' })
+  if (facts.existing > 1) out.push({ kind: 'existing-repeated', text: 'The file lists Existing Conditions more than once. Only one of them is used.' })
   if (facts.shownNotFound !== null) {
     out.push({ kind: 'shown-not-found', text: `The file names "${facts.shownNotFound}" as the scenario it was saved on. No such scenario was read, so Existing Conditions is shown.` })
   }

@@ -7,11 +7,13 @@
 //   the index is never worked out from it, and the saved value is named;
 // * a function an older file marks Not Applicable shows its saved score, or is blank (the reader drops
 //   the mark, since only metrics can be Not Applicable now), and that is said;
-// * a photo whose image is not in the file is kept as saved and never drawn (shared/embedded.ts), and
-//   that is said.
+// * a photo that is not saved in the file as an image is kept as saved and never drawn
+//   (shared/embedded.ts), and that is said.
 //
 // With the scenarios the reader left out (opened.ts), these are the lines Open shows once. A file SFARI
-// wrote has none, and its entries reach the worksheet untouched. Nothing here reads the page.
+// wrote has none, and its entries reach the worksheet untouched. Only the scenarios the reader took and
+// the functions SFARI has are looked at: nothing else reaches the worksheet's numbers. Nothing here
+// reads the page.
 import { parseJson, pyClone } from '../app/pyjson'
 import { isEmbeddedImage } from '../shared/embedded'
 import { FN_BY_ID, FUNCTION_SCORE_MAX, METRICS_BY_ID } from '../tools/sfari/method'
@@ -37,6 +39,8 @@ export function savedText(v: unknown): string {
 export interface NaMarks {
   /** the scenario's name */
   scenario: string
+  /** its place, from 0, in the file's scenario list; null for the entries an older file keeps at the top */
+  entry: number | null
   /** the ids of the functions it marks */
   functions: string[]
 }
@@ -45,15 +49,17 @@ export interface NaMarks {
  * ``legacy`` true for a file from before the shared format (Existing Conditions' entries at the top). */
 export function functionNaMarks(raw: Obj, legacy: boolean): NaMarks[] {
   const out: NaMarks[] = []
-  const scan = (scenario: string, state: unknown) => {
+  const scan = (scenario: string, entry: number | null, state: unknown) => {
     const fs = isObj(state) ? state.function_scores : null
     if (!isObj(fs)) return
     const functions = Object.keys(fs).filter((k) => isObj(fs[k]) && fs[k].na === true)
-    if (functions.length) out.push({ scenario, functions })
+    if (functions.length) out.push({ scenario, entry, functions })
   }
-  if (legacy) scan('Existing Conditions', raw)
-  const items = isObj(raw.scenarios) && Array.isArray(raw.scenarios.items) ? raw.scenarios.items : []
-  for (const item of items) if (isObj(item)) scan(String(item.name || item.id || 'a scenario'), item.state)
+  if (legacy) scan('Existing Conditions', null, raw)
+  const items: unknown[] = isObj(raw.scenarios) && Array.isArray(raw.scenarios.items) ? raw.scenarios.items : []
+  items.forEach((item, i) => {
+    if (isObj(item)) scan(typeof item.name === 'string' && item.name ? item.name : typeof item.id === 'string' && item.id ? item.id : 'a scenario', i, item.state)
+  })
   return out
 }
 
@@ -67,6 +73,7 @@ function listed(parts: string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join('')
 }
 
+/** The line for the Not Applicable marks of the scenarios the reader took, on functions SFARI has. */
 function naNote(marks: NaMarks[]): string | null {
   const total = marks.reduce((n, m) => n + m.functions.length, 0)
   if (!total) return null
@@ -86,6 +93,7 @@ export interface Opened {
  * ``load`` handed back. */
 export function sfariOpened(text: string, loaded: Loaded): Opened {
   const notes = scenarioNotes(text, loaded.scenarios)
+  const sset = scenarioSet(loaded.scenarios)
   let raw: unknown = null
   try {
     raw = parseJson(text)
@@ -93,12 +101,17 @@ export function sfariOpened(text: string, loaded: Loaded): Opened {
     // the reader took the file, so it parses
   }
   if (isObj(raw)) {
-    const na = naNote(functionNaMarks(raw, !('format' in raw)))
+    // the marks of the entries the reader took (an older file's own entries are always taken)
+    const read = new Set(scenarioFacts(raw.scenarios, sset.items, sset.active).read)
+    const marks = functionNaMarks(raw, !('format' in raw))
+      .filter((m) => m.entry === null || read.has(m.entry))
+      .map((m) => ({ ...m, functions: m.functions.filter((id) => FN_BY_ID.has(id)) }))
+      .filter((m) => m.functions.length > 0)
+    const na = naNote(marks)
     if (na) notes.push(na)
   }
 
   const block = pyClone(loaded.scenarios) as Obj | null
-  const sset = scenarioSet(loaded.scenarios)
   const names = new Map(sset.items.map((s) => [s.id, s.name]))
   const items: unknown[] = isObj(block) && Array.isArray(block.items) ? block.items : []
   const scores: string[] = []
@@ -111,17 +124,18 @@ export function sfariOpened(text: string, loaded: Loaded): Opened {
     const item = items[i] as Obj
     const state = item.state
     if (!isObj(state)) continue
-    const scenario = names.get(String(item.id || '')) ?? String(item.name || item.id || 'a scenario')
+    const scenario = names.get(String(item.id || '')) ?? 'a scenario'
     const fs = state.function_scores
     if (isObj(fs)) {
       for (const [fid, rec] of Object.entries(fs)) {
+        const known = FN_BY_ID.has(fid)
         const where = `${functionName(fid)} in ${scenario}`
         if (!isObj(rec)) {
           // nothing SFARI wrote: a record is an object with a score and a note
-          if (rec !== null && rec !== undefined) notRecords.push(where)
+          if (known && rec !== null && rec !== undefined) notRecords.push(where)
           delete fs[fid]
           changed = true
-        } else if (rec.score !== null && rec.score !== undefined && !validScore(rec.score)) {
+        } else if (known && rec.score !== null && rec.score !== undefined && !validScore(rec.score)) {
           scores.push(`${savedText(rec.score)} for ${where}`)
           delete rec.score
           changed = true
@@ -131,8 +145,15 @@ export function sfariOpened(text: string, loaded: Loaded): Opened {
     const ms = state.metric_scores
     if (isObj(ms)) {
       for (const [mid, rec] of Object.entries(ms)) {
-        const saved: unknown[] = isObj(rec) && Array.isArray(rec.photos) ? rec.photos : []
-        const outside = saved.filter((p) => !isObj(p) || !isEmbeddedImage(p.uri)).length
+        if (!isObj(rec) || !Array.isArray(rec.photos)) continue
+        const saved: unknown[] = rec.photos
+        // an entry that is no record at all cannot be drawn or removed: it goes
+        const records = saved.filter(isObj)
+        const outside = saved.length - records.length + records.filter((p) => !isEmbeddedImage(p.uri)).length
+        if (records.length !== saved.length) {
+          rec.photos = records
+          changed = true
+        }
         if (outside) photos.push(`${metricName(mid)} in ${scenario}`)
         photoCount += outside
       }
@@ -143,11 +164,11 @@ export function sfariOpened(text: string, loaded: Loaded): Opened {
       + `SFARI scores are whole numbers from 0 to ${FUNCTION_SCORE_MAX}, and the file holds ${listed(scores)}.`)
   }
   if (notRecords.length) {
-    notes.push(`Open left out ${notRecords.length === 1 ? 'an entry that is' : `${notRecords.length} entries that are`} not a score record (${listed(notRecords)}).`)
+    notes.push(`Open left out ${notRecords.length === 1 ? 'an entry that is not a score record' : `${notRecords.length} entries that are not score records`} (${listed(notRecords)}).`)
   }
   if (photos.length) {
-    notes.push(`${photoCount === 1 ? 'A photo is' : `${photoCount} photos are`} not shown, because ${photoCount === 1 ? 'its image is' : 'their images are'} `
-      + `not in the file itself (${listed(photos)}).`)
+    notes.push(`${photoCount === 1 ? 'A photo is' : `${photoCount} photos are`} not shown, because ${photoCount === 1 ? 'it is' : 'they are'} `
+      + `not saved in the file as ${photoCount === 1 ? 'an image' : 'images'} (${listed(photos)}).`)
   }
   return { scenarios: changed ? block : loaded.scenarios, notes }
 }

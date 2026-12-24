@@ -29,7 +29,7 @@ import { CLEARS, newDialog, openedDialog } from '../session/dialogs'
 import { readText } from '../session/file'
 import { stateFingerprint, UnsavedGuard } from '../session/guard'
 import { scenarioNotes } from '../session/opened'
-import { removeModal, showModal } from '../shared/modal'
+import { removeModal, showModal, whenModalClosed } from '../shared/modal'
 import { resolveSiteRegions } from '../engine/ecoregion'
 
 const FLOWLINE_COLOR = '#1f6feb'
@@ -409,9 +409,18 @@ export class Tool {
   // ------------------------------------------------------------------- the assessment file
 
   /** What Open left out of the file it just read, in a dialog the assessor closes (the worksheet a file
-   * opens onto lies over the page's notifications). A file read whole shows nothing. */
-  private sayOpened(notes: string[]): void {
-    if (notes.length) showModal(openedDialog(notes))
+   * opens onto lies over the page's notifications). A file read whole shows nothing. The dialog waits
+   * for one that is still closing (a Draft's notice just accepted), and ``then`` runs once it is closed,
+   * or at once when there is nothing to say. */
+  private sayOpened(notes: string[], then?: () => void): void {
+    if (!notes.length) {
+      then?.()
+      return
+    }
+    whenModalClosed(() => {
+      const el = showModal(openedDialog(notes))
+      if (then) el.addEventListener('hidden.bs.modal', () => then(), { once: true })
+    })
   }
 
   /** The scenarios the reader left out of a file, as lines for sayOpened (never a reason not to open). */
@@ -623,10 +632,15 @@ export class Tool {
     this.guard.markSaved()
     if (point && cid === null) this.identify!.resnap(point[0], point[1])
     this.setStep(this.loaded ? 'measure' : 'basin')
-    // the assessments covering the site, for the Basin pane and Change (the saved one stays chosen)
-    if (Object.keys(d).length) void this.resolveAssessment()
+    // the assessments covering the site, for the Basin pane and Change (the saved one stays chosen). With
+    // something to say about the file, they are asked for once that dialog is closed, so that a Draft's
+    // notice never takes its place
+    const covering = () => {
+      if (Object.keys(d).length) void this.resolveAssessment()
+    }
+    if (!notes.length) covering()
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
-    this.sayOpened(notes)
+    if (notes.length) this.sayOpened(notes, covering)
   }
 
   /** New: a fresh assessment, asked first while there is work to lose (each app.py _new_assessment). */

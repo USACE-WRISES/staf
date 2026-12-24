@@ -3,7 +3,7 @@
 // staf_workbook web.metric_action and friends), the score card, the suggestion line and the rollup rail.
 import { type Child, h, HTML, outputHtml, pyHtmlEscape, type Tag } from '../../app/htm'
 import { pyFixed, pyG } from '../../app/pyfmt'
-import { isEmbeddedImage, PHOTO_NOT_SHOWN } from '../../shared/embedded'
+import { isEmbeddedImage, NOT_SHOWN_TILE, PHOTO_NOT_SHOWN } from '../../shared/embedded'
 import type { Evidence } from './evidence'
 import {
   CATEGORY_ORDER, FN_IDS, FNS_BY_CAT, functionScoreBandColor, indexBandColor, indexBandLabel, LIKERT_NA, LIKERT_ORDER,
@@ -59,14 +59,12 @@ export function scoringCriteria(rows: [string, string, string][], title?: string
     h.div(...cells, { class: 'staf-crit' }))
 }
 
-const NOT_SHOWN_TILE = 'display:flex;align-items:center;justify-content:center;text-align:center;font-size:9px;line-height:1.15;'
-  + 'color:#4a5567;background:#eef1f6;'
-
-/** A saved photo's thumbnail, in SFARI's and DEEP's rows: the file's own image. A photo whose image is
- * not in the file (shared/embedded.ts) is a tile that says so, and its address is never asked for. */
+/** A saved photo's thumbnail, in SFARI's and DEEP's rows: the file's own image. A photo that is not saved
+ * in the file as an image (shared/embedded.ts) is a tile that says so, and its address is never asked
+ * for. The tile is an image too, so the page scripts count it with the row's photos. */
 export function photoThumb(uri: unknown): Tag {
   if (isEmbeddedImage(uri)) return h.img({ src: uri }, { class: 'sfari-thumb' })
-  return h.span('Not shown', { title: PHOTO_NOT_SHOWN, style: NOT_SHOWN_TILE }, { class: 'sfari-thumb' })
+  return h.img({ src: NOT_SHOWN_TILE, alt: 'Photo not shown', title: PHOTO_NOT_SHOWN }, { class: 'sfari-thumb' })
 }
 
 // ------------------------------------------------------------------ app.py

@@ -37,3 +37,10 @@ export function showModal(tag: Tag | TagList): HTMLElement {
 export function removeModal(): void {
   current?.modal.hide()
 }
+
+/** Run ``fn`` once no dialog is open: now, or when the open one has finished closing. A dialog shown
+ * while another is still closing would replace it in the middle of its fade. */
+export function whenModalClosed(fn: () => void): void {
+  if (!current) fn()
+  else current.el.addEventListener('hidden.bs.modal', () => fn(), { once: true })
+}

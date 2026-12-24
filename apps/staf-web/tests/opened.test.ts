@@ -1,8 +1,8 @@
 // What Open says about a file it read with changes (src/session/opened.ts, src/session/sfariOpened.ts)
 // and the photos a page draws (src/shared/embedded.ts): a file the tools wrote opens with nothing said
 // and its entries untouched; a scenario the reader left out, a score SFARI could not have written, an
-// older file's Not Applicable functions and a photo that is not in the file are each named; and a
-// photo's address outside the file never reaches an image tag.
+// older file's Not Applicable functions and a photo that is not saved as an image are each named; only
+// what the reader took is looked at; and a photo's address outside the file never reaches an image tag.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -14,7 +14,7 @@ import { scenarioSet } from '../src/session/file'
 import { scenarioFacts, scenarioNotes } from '../src/session/opened'
 import * as sfari from '../src/session/sfari'
 import { functionNaMarks, savedText, sfariOpened, validScore } from '../src/session/sfariOpened'
-import { isEmbeddedImage, PHOTO_NOT_SHOWN } from '../src/shared/embedded'
+import { isEmbeddedImage, NOT_SHOWN_TILE, PHOTO_NOT_SHOWN } from '../src/shared/embedded'
 import { metricRow as deepMetricRow } from '../src/tools/deep/markup'
 import { metricRow, photoThumb } from '../src/tools/sfari/markup'
 import { METRICS_BY_ID, scoreAssessment } from '../src/tools/sfari/method'
@@ -38,6 +38,8 @@ function changed(change: (raw: any) => void): string {
 const existing = (raw: any) => raw.scenarios.items.find((s: any) => s.id === 'existing')
 const scoresOf = (block: any, id: string): Record<string, any> => block.items.find((s: any) => s.id === id).state.function_scores
 const indexOf = (fs: Record<string, any>) => scoreAssessment(Object.fromEntries(Object.entries(fs).map(([k, v]) => [k, v.score ?? null])))
+/** the tile a row shows in place of a photo that is not saved in the file as an image */
+const TILE = `<img src="${NOT_SHOWN_TILE}" alt="Photo not shown" title="${PHOTO_NOT_SHOWN}" class="sfari-thumb"/>`
 
 describe('a file the tools wrote', () => {
   it('opens in SFARI with nothing said and its entries as the reader handed them', () => {
@@ -66,7 +68,7 @@ describe('a file the tools wrote', () => {
 describe('the scenarios the reader left out', () => {
   it('names a repeated id, a scenario the file was saved on and a missing Existing Conditions', () => {
     expect(opened(problem('duplicate-scenario')).notes).toEqual([
-      'Open left out a scenario the file lists. "Second copy" has the id of an earlier scenario. Saving writes the file without it.'])
+      'Open left out one entry of the file\'s scenario list. "Second copy" has the id of an earlier scenario. Saving writes the file without it.'])
     expect(opened(problem('unknown-active')).notes).toEqual(['The file was saved on a scenario that was not read, so Existing Conditions is shown.'])
     expect(opened(problem('no-existing-item')).notes).toEqual(['The file has no entry for Existing Conditions, so it is shown with nothing entered.'])
   })
@@ -80,10 +82,10 @@ describe('the scenarios the reader left out', () => {
     const loaded = sfari.load(text)
     expect(scenarioSet(loaded.scenarios).items.map((s) => s.id)).toEqual(['existing', 's2'])
     expect(scenarioNotes(text, loaded.scenarios)).toEqual([
-      'Open left out 5 scenarios the file lists. Entry 3 is not a scenario. "Reconnected reach" has no id. '
+      'Open left out 5 entries of the file\'s scenario list. Entry 3 is not a scenario. "Reconnected reach" has no id. '
       + '"History" has a name that cannot be used, or the file lists more than 10 scenarios. "Again" has the id of an earlier scenario. '
       + '1 more is left out too. Saving writes the file without them.',
-      'The file lists Existing Conditions more than once. Its entries are read from the first.',
+      'The file lists Existing Conditions more than once. Only one of them is used.',
     ])
     const facts = scenarioFacts(JSON.parse(text).scenarios, scenarioSet(loaded.scenarios).items, 's2')
     expect(facts.read).toEqual([0, 1])
@@ -91,16 +93,47 @@ describe('the scenarios the reader left out', () => {
     expect([facts.existing, facts.shownNotFound, facts.missing, facts.unreadable]).toEqual([2, null, false, false])
   })
 
-  it('says when the scenarios cannot be read at all, and nothing for an older file that never had any', () => {
-    const line = "The file's scenarios could not be read, so only Existing Conditions is shown."
-    for (const value of [null, {}, { items: 'none' }]) {
+  it('says when the scenarios cannot be read at all, and what that costs', () => {
+    const none = 'The file holds no scenarios, so Existing Conditions is shown with nothing entered.'
+    const lost = "The file's scenarios could not be read, so Existing Conditions is shown with nothing entered. Saving writes the file without them."
+    for (const [value, line] of [[null, none], [{}, lost], [{ items: 'none' }, lost]] as [unknown, string][]) {
       const text = changed((raw) => { raw.scenarios = value })
       expect(scenarioNotes(text, sfari.load(text).scenarios), JSON.stringify(value)).toEqual([line])
     }
+    // an older file keeps Existing Conditions' entries outside the list: none is normal, and a list that
+    // cannot be read costs only the other scenarios
     const older = JSON.stringify({ schemaVersion: 1, delineation: {}, metric_scores: {}, function_scores: { 'catchment-hydrology': { score: 9 } } })
     expect(opened(older).notes).toEqual([])
     const olderBad = JSON.stringify({ schemaVersion: 1, function_scores: {}, scenarios: { items: 'none' } })
-    expect(opened(olderBad).notes).toEqual([line])
+    expect(opened(olderBad).notes).toEqual(["The file's other scenarios could not be read, so only Existing Conditions is shown. Saving writes the file without them."])
+  })
+
+  it('reads the list as the reader does where the two could differ', () => {
+    // the reader shows String(active || "existing"): 0 names no scenario
+    const zero = changed((raw) => { raw.scenarios.active = 0 })
+    expect(opened(zero).notes).toEqual([])
+    // Existing Conditions' entries come from the first entry whose id is exactly "existing"
+    const two = changed((raw) => {
+      const first = { id: ['existing'], name: 'Existing Conditions', description: '', state: { metric_scores: {}, function_scores: { 'catchment-hydrology': { score: 3 } } } }
+      existing(raw).state.function_scores['catchment-hydrology'].score = 99
+      raw.scenarios.items.unshift(first)
+      raw.scenarios.active = 'existing'
+    })
+    const loaded = sfari.load(two)
+    expect(scenarioSet(loaded.scenarios).baseline.state.function_scores['catchment-hydrology'].score).toBe(99)
+    const got = sfariOpened(two, loaded)
+    expect(got.notes).toEqual([
+      'The file lists Existing Conditions more than once. Only one of them is used.',
+      'Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds 99 for Catchment hydrology in Existing Conditions.',
+    ])
+    expect('score' in scenarioSet(got.scenarios).baseline.state.function_scores['catchment-hydrology']).toBe(false)
+    // the reader never reads Existing Conditions' name, so neither does this
+    const named = changed((raw) => {
+      existing(raw).name = { toString: 0 }
+      existing(raw).state.function_scores['catchment-hydrology'].score = 99
+    })
+    expect(opened(named).notes).toEqual([
+      'Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds 99 for Catchment hydrology in Existing Conditions.'])
   })
 
   it('reads the same in EASI and DEEP, whose files hold the same list', () => {
@@ -111,7 +144,7 @@ describe('the scenarios the reader left out', () => {
       raw.scenarios.active = 's12'
       const text = JSON.stringify(raw)
       expect(scenarioNotes(text, (parseJson(text) as any).scenarios), d.tool).toEqual([
-        'Open left out a scenario the file lists. "Plan C" has the id of an earlier scenario. Saving writes the file without it.',
+        'Open left out one entry of the file\'s scenario list. "Plan C" has the id of an earlier scenario. Saving writes the file without it.',
         'The file was saved on a scenario that was not read, so Existing Conditions is shown.',
       ])
     }
@@ -165,22 +198,36 @@ describe('a score SFARI could not have written', () => {
       fs['reach-inflow'].score = true
       fs['streamflow-regime'] = 7
       fs['low-flow-baseflow-dynamics'] = null
+      fs['hyporheic-connectivity'] = 'six'
       raw.scenarios.items[1].state.function_scores['high-flow-dynamics'].score = [3]
       raw.scenarios.items[1].state.function_scores['floodplain-connectivity'].score = { v: 1 }
       // a scenario the reader leaves out is not looked at
-      raw.scenarios.items.push({ ...raw.scenarios.items[1], state: { function_scores: { 'catchment-hydrology': { score: 99 } }, metric_scores: {} } })
+      raw.scenarios.items.push({ ...raw.scenarios.items[1], state: { function_scores: { 'catchment-hydrology': { score: 99, na: true } }, metric_scores: {} } })
     })
     const got = opened(text)
     expect(got.notes).toEqual([
-      'Open left out a scenario the file lists. "Reconnected reach" has the id of an earlier scenario. Saving writes the file without it.',
+      'Open left out one entry of the file\'s scenario list. "Reconnected reach" has the id of an earlier scenario. Saving writes the file without it.',
       'Open left 5 scores blank. SFARI scores are whole numbers from 0 to 15, and the file holds -1 for Catchment hydrology in Existing Conditions, '
       + '16 for Surface water storage in Existing Conditions, true for Reach inflow in Existing Conditions, a list for High flow dynamics in Reconnected reach and 1 more.',
-      'Open left out an entry that is not a score record (Streamflow regime in Existing Conditions).',
+      'Open left out 2 entries that are not score records (Streamflow regime in Existing Conditions and Hyporheic connectivity in Existing Conditions).',
     ])
     const fs = scoresOf(got.scenarios, 'existing')
     expect(['catchment-hydrology', 'surface-water-storage', 'reach-inflow'].map((k) => 'score' in fs[k])).toEqual([false, false, false])
-    expect(['streamflow-regime', 'low-flow-baseflow-dynamics'].map((k) => k in fs)).toEqual([false, false])
+    expect(['streamflow-regime', 'low-flow-baseflow-dynamics', 'hyporheic-connectivity'].map((k) => k in fs)).toEqual([false, false, false])
     expect(Number.isFinite(indexOf(fs).ecosystemConditionIndexRaw)).toBe(true)
+  })
+
+  it('leaves alone what never reaches the index: a function SFARI does not have', () => {
+    const text = changed((raw) => { existing(raw).state.function_scores['not-a-function'] = { score: 99, na: true } })
+    const loaded = sfari.load(text)
+    const got = sfariOpened(text, loaded)
+    expect(got.notes).toEqual([])
+    expect(got.scenarios).toBe(loaded.scenarios)
+    // an entry there that is no record at all would stop the worksheet: it goes, with nothing to say
+    const broken = changed((raw) => { existing(raw).state.function_scores['not-a-function'] = null })
+    const fixed = opened(broken)
+    expect(fixed.notes).toEqual([])
+    expect('not-a-function' in scoresOf(fixed.scenarios, 'existing')).toBe(false)
   })
 
   it('knows a score from what is not one', () => {
@@ -193,7 +240,7 @@ describe('a score SFARI could not have written', () => {
 describe("an older file's Not Applicable functions", () => {
   it('are named, with what they read as now', () => {
     const text = problem('before-the-shared-format')
-    expect(functionNaMarks(JSON.parse(text), true)).toEqual([{ scenario: 'Existing Conditions', functions: ['hyporheic-connectivity', 'floodplain-connectivity'] }])
+    expect(functionNaMarks(JSON.parse(text), true)).toEqual([{ scenario: 'Existing Conditions', entry: null, functions: ['hyporheic-connectivity', 'floodplain-connectivity'] }])
     expect(opened(text).notes).toEqual([
       'The file marks 2 functions Not Applicable (Hyporheic connectivity and Floodplain connectivity in Existing Conditions). '
       + 'SFARI no longer has that choice for a function. Each shows its saved score, or is blank and counts as zero in the index.'])
@@ -204,26 +251,25 @@ describe("an older file's Not Applicable functions", () => {
   })
 })
 
-describe('a photo that is not in the file', () => {
+describe('a photo that is not saved in the file as an image', () => {
   const COMPLEXITY = 'floodplain-connectivity-floodplain-complexity'
-  /** the tile a row shows in place of a photo that is not in the file */
-  const TILE = new RegExp(`<span title="${PHOTO_NOT_SHOWN.replace('.', '\\.')}" style="[^"]+" class="sfari-thumb">Not shown</span>`)
+  const where = `${METRICS_BY_ID.get(COMPLEXITY)!.name} in Existing Conditions`
 
   it('is named, kept as saved and never given to an image tag', () => {
     const text = problem('photo-not-embedded')
     const loaded = sfari.load(text)
     const got = sfariOpened(text, loaded)
-    expect(got.notes).toEqual([`A photo is not shown, because its image is not in the file itself (${METRICS_BY_ID.get(COMPLEXITY)!.name} in Existing Conditions).`])
+    expect(got.notes).toEqual([`A photo is not shown, because it is not saved in the file as an image (${where}).`])
     expect(got.scenarios).toBe(loaded.scenarios)
     const rec = loaded.scenarios!.items.find((s: any) => s.id === 'existing').state.metric_scores[COMPLEXITY]
     expect(rec.photos.map((p: any) => isEmbeddedImage(p.uri))).toEqual([false, true])
     const html = outputHtml(metricRow(METRICS_BY_ID.get(COMPLEXITY)!, rec, undefined, false))
     expect(html).not.toContain('example.invalid')
-    expect(html).toMatch(TILE)
-    expect(html.match(/<img /g)).toHaveLength(1)
+    expect(html).toContain(TILE)
     expect(html).toContain(`<img src="${rec.photos[1].uri}" class="sfari-thumb"/>`)
-    // both stay in the row, so either can be removed
-    expect(html.match(/class="sfari-photo-rm"/g)).toHaveLength(2)
+    // the page's scripts count a row's photos by its images, and remove each by its button
+    expect(html.match(/<img /g)).toHaveLength(rec.photos.length)
+    expect(html.match(/class="sfari-photo-rm"/g)).toHaveLength(rec.photos.length)
   })
 
   it("is kept out of DEEP's rows the same way", () => {
@@ -231,8 +277,9 @@ describe('a photo that is not in the file', () => {
     const html = outputHtml(deepMetricRow({ metricId: 'bank-height-ratio', metricName: 'Bank height ratio' } as any,
       { photos: [{ id: 'a', uri: 'https://example.invalid/a.jpg' }, { id: 'b', uri: inFile }] }, null))
     expect(html).not.toContain('example.invalid')
-    expect(html).toMatch(TILE)
+    expect(html).toContain(TILE)
     expect(html).toContain(`<img src="${inFile}" class="sfari-thumb"/>`)
+    expect(html.match(/<img /g)).toHaveLength(2)
   })
 
   it('says nothing of a photo whose image is in the file', () => {
@@ -240,12 +287,19 @@ describe('a photo that is not in the file', () => {
     expect(opened(textOf(MAIN)).notes).toEqual([])
   })
 
-  it('counts the photos and names each metric once', () => {
+  it('counts the photos, names each metric once, and drops an entry that is no record at all', () => {
     const text = changed((raw) => {
       const ms = existing(raw).state.metric_scores
-      ms[COMPLEXITY] = { ...ms[COMPLEXITY], photos: [{ id: 'a', uri: 'https://example.invalid/a.jpg' }, { id: 'b', uri: 'C:/photos/b.jpg' }, 'c'] }
+      ms[COMPLEXITY] = { ...ms[COMPLEXITY], photos: [{ id: 'a', uri: 'https://example.invalid/a.jpg' }, { id: 'b', uri: 'C:/photos/b.jpg' }, null, 'c'] }
     })
-    expect(opened(text).notes).toEqual([`3 photos are not shown, because their images are not in the file itself (${METRICS_BY_ID.get(COMPLEXITY)!.name} in Existing Conditions).`])
+    const loaded = sfari.load(text)
+    const got = sfariOpened(text, loaded)
+    expect(got.notes).toEqual([`4 photos are not shown, because they are not saved in the file as images (${where}).`])
+    const rec = got.scenarios!.items.find((s: any) => s.id === 'existing').state.metric_scores[COMPLEXITY]
+    expect(rec.photos.map((p: any) => p.id)).toEqual(['a', 'b'])
+    // the row draws what is left (the reader's own block, with its null entry, could not be drawn)
+    expect(outputHtml(metricRow(METRICS_BY_ID.get(COMPLEXITY)!, rec, undefined, false)).match(/<img /g)).toHaveLength(2)
+    expect(loaded.scenarios!.items.find((s: any) => s.id === 'existing').state.metric_scores[COMPLEXITY].photos).toHaveLength(4)
   })
 
   it('takes only an address that carries its own image', () => {
@@ -256,7 +310,9 @@ describe('a photo that is not in the file', () => {
     for (const uri of ['https://example.invalid/a.jpg', '//example.invalid/a.jpg', 'file:///C:/a.jpg', 'C:/a.jpg', 'a.jpg', 'javascript:void 0',
       'data:text/html;base64,PGI+', 'data:image/jpeg,raw', ' data:image/jpeg;base64,AAAA', '', null, undefined, 5, {}]) {
       expect(isEmbeddedImage(uri), String(uri)).toBe(false)
-      expect(outputHtml(photoThumb(uri)), String(uri)).toMatch(TILE)
+      expect(outputHtml(photoThumb(uri)).trim(), String(uri)).toBe(TILE)
     }
+    // the tile is an image of its own, drawn from nothing but its address
+    expect(isEmbeddedImage(NOT_SHOWN_TILE)).toBe(true)
   })
 })

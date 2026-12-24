@@ -32,7 +32,8 @@ export interface ScenarioFacts {
   /** it has some in a form the reader does not take */
   unreadable: boolean
   dropped: DroppedScenario[]
-  /** the places, from 0, of the entries the reader took (the first Existing Conditions entry included) */
+  /** the places, from 0, of the entries whose state the reader took: each scenario it holds, and the
+   * Existing Conditions entry its entries come from (file.ts scenarioSet) */
   read: number[]
   /** how many entries the list has for Existing Conditions */
   existing: number
@@ -49,6 +50,7 @@ export function scenarioFacts(block: unknown, accepted: { id: string, name: stri
   if (!items) return { ...facts, unreadable: true }
   const byId = new Map(accepted.map((s) => [s.id, s.name]))
   const taken = new Set<string>()
+  let baseline = false
   items.forEach((item, i) => {
     const entry = i + 1
     if (!isObj(item)) {
@@ -56,12 +58,17 @@ export function scenarioFacts(block: unknown, accepted: { id: string, name: stri
       return
     }
     const id = String(item.id || '')
-    const name = strip(String(item.name || ''))
     if (id === BASELINE_ID) {
-      if (facts.existing === 0) facts.read.push(i)
+      // the reader takes Existing Conditions' entries from the first entry whose id is exactly that
+      // (file.ts scenarioSet), and never reads such an entry's name
+      if (!baseline && item.id === BASELINE_ID) {
+        baseline = true
+        facts.read.push(i)
+      }
       facts.existing += 1
       return
     }
+    const name = strip(String(item.name || ''))
     if (!id) facts.dropped.push({ entry, id, name, reason: 'no-id' })
     else if (taken.has(id)) facts.dropped.push({ entry, id, name, reason: 'id-repeated' })
     else if (byId.get(id) !== name) facts.dropped.push({ entry, id, name, reason: 'name-or-count' })
@@ -70,12 +77,13 @@ export function scenarioFacts(block: unknown, accepted: { id: string, name: stri
       facts.read.push(i)
     }
   })
+  // the reader shows String(active || "existing"): nothing, 0 and "" name no scenario
   const named = (block as Obj).active
-  if ((typeof named === 'string' || typeof named === 'number') && String(named) && String(named) !== shownId) facts.shownNotFound = String(named)
+  if (named && (typeof named === 'string' || typeof named === 'number') && String(named) !== shownId) facts.shownNotFound = String(named)
   return facts
 }
 
-/** At most this many left-out scenarios are named one by one. */
+/** At most this many left-out entries are named one by one. */
 const NAMED = 4
 
 function droppedLine(d: DroppedScenario): string {
@@ -100,19 +108,21 @@ export function scenarioNotes(text: string, loaded: unknown): string[] {
   const legacy = !('format' in raw)
   const sset = scenarioSet(loaded)
   const f = scenarioFacts(raw.scenarios, sset.items, sset.active)
-  const out: string[] = []
-  if (f.unreadable || (f.missing && !legacy)) {
-    out.push("The file's scenarios could not be read, so only Existing Conditions is shown.")
-    return out
+  if (f.missing) return legacy ? [] : ['The file holds no scenarios, so Existing Conditions is shown with nothing entered.']
+  if (f.unreadable) {
+    return [legacy
+      ? "The file's other scenarios could not be read, so only Existing Conditions is shown. Saving writes the file without them."
+      : "The file's scenarios could not be read, so Existing Conditions is shown with nothing entered. Saving writes the file without them."]
   }
+  const out: string[] = []
   if (f.dropped.length) {
     const n = f.dropped.length
     const lines = f.dropped.slice(0, NAMED).map(droppedLine)
     if (n > NAMED) lines.push(`${n - NAMED} more ${n - NAMED === 1 ? 'is' : 'are'} left out too.`)
-    out.push(`Open left out ${n === 1 ? 'a scenario' : `${n} scenarios`} the file lists. ${lines.join(' ')} Saving writes the file without ${n === 1 ? 'it' : 'them'}.`)
+    out.push(`Open left out ${n === 1 ? 'one entry' : `${n} entries`} of the file's scenario list. ${lines.join(' ')} Saving writes the file without ${n === 1 ? 'it' : 'them'}.`)
   }
-  if (f.existing === 0 && !legacy && !f.missing) out.push('The file has no entry for Existing Conditions, so it is shown with nothing entered.')
-  if (f.existing > 1) out.push('The file lists Existing Conditions more than once. Its entries are read from the first.')
+  if (f.existing === 0 && !legacy) out.push('The file has no entry for Existing Conditions, so it is shown with nothing entered.')
+  if (f.existing > 1) out.push('The file lists Existing Conditions more than once. Only one of them is used.')
   if (f.shownNotFound !== null) out.push('The file was saved on a scenario that was not read, so Existing Conditions is shown.')
   return out
 }
