@@ -105,3 +105,18 @@ html[data-staf-tool="deep"] .staf-tier[data-staf-tool="deep"] { color: #fff; fon
 @media (max-width: 440px) {
   .staf-tiers { display: none; }
 }
+
+/* The page's notifications lie over a tool's worksheet, the bar and an open dialog. Bootstrap puts
+   their panel at 1090, under the worksheet (1150): a notice raised on the Assessment step was drawn
+   beneath it and never seen. Bootstrap's rule names the panel twice over, so this one is marked
+   important, as the tools' own rules for the panel's place are. (The web app's own rule: the Shiny
+   app's shell does not have it.) */
+#shiny-notification-panel { z-index: 1350 !important; }
+/* A step's own progress notice (the desktop metrics being computed, the desktop evidence being
+   pulled) stays out of sight while a worksheet is open, as it was beneath it: the worksheet shows
+   that progress itself, and the notice would lie over it for the whole run. The worksheet that counts
+   is the shown tool's: every tool's page stays in the document, and one left on its Assessment step
+   must not hide the notices of the tool on screen. */
+html[data-staf-tool="easi"]:has(.staf-section[data-staf-tool="easi"] .sfari-worksheet) :is(#shiny-notification-stage, #shiny-notification-pull, #shiny-notification-deep_compute),
+html[data-staf-tool="sfari"]:has(.staf-section[data-staf-tool="sfari"] .sfari-worksheet) :is(#shiny-notification-stage, #shiny-notification-pull, #shiny-notification-deep_compute),
+html[data-staf-tool="deep"]:has(.staf-section[data-staf-tool="deep"] .sfari-worksheet) :is(#shiny-notification-stage, #shiny-notification-pull, #shiny-notification-deep_compute) { display: none; }
