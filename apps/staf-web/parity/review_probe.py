@@ -14,12 +14,18 @@ does what a reviewer would do, as ``capture.py`` drives the app:
 - opens a large file with many photos, and one over the size limit;
 - times opening (a new browser each time, then again in the same one) and a change of scenario.
 
+It also reads what a screen reader is given (the browser's accessibility tree: every button, photo and
+table named, the headings, the explanation of the blank), measures every text's contrast, and checks that
+the page does not scroll sideways at 320 px. With ``--tool-file`` it opens a file the published web tool
+saved and holds the page's index to what the tool showed (``--tool-says``).
+
 It records every request the page made (the page itself, read from disk, is the only one expected), what
 the browser kept for the page (nothing), the files' digests before and after (the same), and that the
 page's content security policy refuses a request made on purpose at the end. Writes ``probe.json``, the
 texts read and screenshots into ``--out`` (default ``dist/review-evidence``, ignored by git).
 
     .venv\\Scripts\\python apps/staf-web/parity/review_probe.py [--out DIR] [--samples 5] [--large-mb 25]
+        [--browser PROGRAM] [--tool-file FILE --tool-says FILE]
 """
 from __future__ import annotations
 
@@ -72,6 +78,37 @@ KEPT_JS = """(async () => {
   try { out.caches = (await caches.keys()).length; } catch (e) { out.caches = 'not available'; }
   try { out.workers = (await navigator.serviceWorker.getRegistrations()).length; } catch (e) { out.workers = 'not available'; }
   return JSON.stringify(out);
+})()"""
+# every piece of text on the page against what is behind it (WCAG's contrast ratio: 4.5 to 1, or 3 to 1
+# for large text), a text's own and its ancestors' opacity counted
+CONTRAST_JS = """(() => {
+  const parse = (c) => { const m = c.match(/rgba?\\(([^)]+)\\)/); if (!m) return null;
+    const p = m[1].split(',').map((x) => parseFloat(x)); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a),
+    b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const behind = (el) => { let bg = { r: 255, g: 255, b: 255, a: 1 }; const chain = [];
+    for (let e = el; e; e = e.parentElement) chain.push(e);
+    for (const e of chain.reverse()) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a > 0) bg = over(c, bg); }
+    return bg; };
+  const opacity = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+  const below = []; let worst = 99; let n = 0; const seen = new Set();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const t = walker.currentNode; if (!t.nodeValue.trim()) continue;
+    const el = t.parentElement; if (!el || seen.has(el)) continue; seen.add(el);
+    if (el.closest('.rv-hidden, .rv-skip, script, style, [hidden]')) continue;
+    const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+    const box = el.getBoundingClientRect(); if (!box.width || !box.height) continue;
+    const fg0 = parse(cs.color); if (!fg0) continue;
+    const bg = behind(el); const fg = over({ r: fg0.r, g: fg0.g, b: fg0.b, a: fg0.a * opacity(el) }, bg);
+    const a = lum(fg), b = lum(bg); const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const size = parseFloat(cs.fontSize); const need = size >= 24 || (parseInt(cs.fontWeight, 10) >= 700 && size >= 18.66) ? 3 : 4.5;
+    n += 1; if (ratio < worst) worst = ratio;
+    if (ratio < need) below.push([String(el.className || el.tagName), t.nodeValue.trim().slice(0, 30), Math.round(ratio * 100) / 100, need]);
+  }
+  return JSON.stringify({ texts: n, worst: Math.round(worst * 100) / 100, below: below.slice(0, 12), belowCount: below.length });
 })()"""
 # asked on purpose, once the page's own requests are counted: the policy must refuse both
 POLICY_JS = """(async () => {
@@ -145,13 +182,14 @@ class Cdp:
 class Browser:
     """Headless Edge with a new profile and no way out to a network."""
 
-    def __init__(self, width: int = 1440, height: int = 1000):
+    def __init__(self, executable: str = EDGE, width: int = 1440, height: int = 1000):
+        self.executable = executable
         self.size = (width, height)
 
     async def __aenter__(self) -> Cdp:
         self.profile = Path(tempfile.mkdtemp(prefix="staf-review-profile-"))
         self.proc = subprocess.Popen([
-            EDGE, "--headless=new", f"--remote-debugging-port={PORT}", f"--user-data-dir={self.profile}",
+            self.executable, "--headless=new", f"--remote-debugging-port={PORT}", f"--user-data-dir={self.profile}",
             f"--window-size={self.size[0]},{self.size[1]}", "--no-first-run", "--no-default-browser-check",
             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync",
             "--disable-default-apps", "--enable-precise-memory-info",
@@ -190,7 +228,12 @@ class Browser:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-            shutil.rmtree(self.profile, ignore_errors=True)
+            # the browser's last processes let go of the profile a moment after it ends
+            for _ in range(20):
+                shutil.rmtree(self.profile, ignore_errors=True)
+                if not self.profile.exists():
+                    break
+                time.sleep(0.25)
 
 
 async def load(cdp: Cdp, page: Path) -> dict:
@@ -277,7 +320,7 @@ def spread(values: list) -> dict:
             "fastestMs": round(min(values), 1), "all": [round(v, 1) for v in values]}
 
 
-async def run(out: Path, samples: int, large_mb: int) -> dict:
+async def run(out: Path, samples: int, large_mb: int, executable: str = EDGE, tool_file: str = "", tool_says: str = "") -> dict:
     if not PAGE.exists():
         raise SystemExit(f"{PAGE} is not built: npx vite build --config vite.review.config.ts")
     out.mkdir(parents=True, exist_ok=True)
@@ -305,6 +348,11 @@ async def run(out: Path, samples: int, large_mb: int) -> dict:
     over = folder / "over-the-limit.json"
     with over.open("wb") as f:
         f.write(b" " * (LIMIT_MB * 1024 * 1024 + 1024))
+    saved_by_tool = None
+    if tool_file:
+        # a file the published web tool saved (never one of the repository's): a copy is opened
+        saved_by_tool = folder / "saved-by-the-web-tool.json"
+        shutil.copyfile(tool_file, saved_by_tool)
     listing_before = sorted(p.name for p in folder.iterdir())
     digests_before = dict((p.name, sha256(p)) for p in folder.iterdir())
     originals_before = dict((p.name, sha256(p)) for p in FIXTURES.iterdir())
@@ -333,15 +381,16 @@ async def run(out: Path, samples: int, large_mb: int) -> dict:
     # ---------------------------------------------------------------- opening, cold: a new browser each time
     cold = []
     for i in range(3):
-        async with Browser() as cdp:
+        async with Browser(executable) as cdp:
             nav = await load(cdp, page)
             st = await open_file(cdp, files[MAIN])
             cold.append({"pageLoadMs": nav.get("loadMs"), **st["timings"]})
     result["timings"]["openColdMs"] = spread([c["totalMs"] for c in cold])
     result["timings"]["pageLoadColdMs"] = spread([c["pageLoadMs"] for c in cold])
 
-    async with Browser() as cdp:
+    async with Browser(executable) as cdp:
         result["device"]["browser"] = cdp.browser
+        result["device"]["executable"] = Path(executable).name
         nav = await load(cdp, page)
         policy = await cdp.js("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content")
         result["page"]["policy"] = policy
@@ -425,8 +474,8 @@ async def run(out: Path, samples: int, large_mb: int) -> dict:
         check("S09", "the scenarios side by side are the tool's comparison, row for row", got_cells == want_cells and got_cells[0] == ["ECI", "0.52", "0.61", "+0.09"],
               str(got_cells[:2]))
         footer = keep("footer", await cdp.text(".rv-foot"))
-        check("S04", "the page names what it was built from", "51a33d39ec6f" in footer and main_ref["sha256"] in footer
-              and "A SFARI file does not record the method it was scored with." in footer)
+        check("S04", "the page names what it was built from", started["build"]["commit"][:12] in footer and main_ref["sha256"] in footer
+              and started["build"]["files"] >= 19 and "A SFARI file does not record the method it was scored with." in footer)
 
         # ------------------------------------------------------------ the keyboard alone
         await load(cdp, page)
@@ -451,6 +500,50 @@ async def run(out: Path, samples: int, large_mb: int) -> dict:
               st["scenario"] == "existing" and st["function"] == FC and "This function is blank." in keyed and trail[-1] == f"button function={FC}",
               " > ".join(str(t) for t in trail))
         check("S04", "the view's change is announced", result["keyboard"]["liveLine"] == "Showing Floodplain connectivity in Existing Conditions.")
+
+        # ------------------------------------------------------------ what a screen reader is given, contrast, a narrow screen
+        await cdp.call("Accessibility.enable")
+        nodes = [n for n in (await cdp.call("Accessibility.getFullAXTree"))["nodes"] if not n.get("ignored")]
+
+        def ax(node, key):
+            return (node.get(key) or {}).get("value")
+
+        def named(role):
+            return [(ax(n, "name") or "").strip() for n in nodes if ax(n, "role") == role]
+
+        def level(node):
+            return next((p["value"].get("value") for p in node.get("properties", []) if p["name"] == "level"), None)
+
+        headings = [(level(n), (ax(n, "name") or "").strip()) for n in nodes if ax(n, "role") == "heading"]
+        spoken = " | ".join((ax(n, "name") or "") for n in nodes if ax(n, "role") == "StaticText")
+        buttons, images, tables, navs = named("button"), named("image"), named("table"), named("navigation")
+        result["accessibility"] = {"buttons": len(buttons), "images": images, "tables": tables, "navigation": navs, "headings": headings,
+                                   "main": len(named("main")), "nodes": len(nodes)}
+        check("A11Y", "every button has a name", len(buttons) >= 23 and all(buttons), str([b for b in buttons if not b]))
+        check("A11Y", "every photo has a description", len(images) == 2 and all("saved with Existing Conditions" in i for i in images), str(images))
+        check("A11Y", "every table has a name", len(tables) == 5 and all(tables), str(tables))
+        check("A11Y", "one top heading, and a heading for each part", [h for h in headings if h[0] == 1] == [(1, "Cedar Run (Reach 04)")]
+              and len([h for h in headings if h[0] == 2]) >= 6, str(headings))
+        check("A11Y", "the two lists are named, and the review is the page's main part",
+              navs == ["Scenarios", "Functions of Existing Conditions"] and result["accessibility"]["main"] == 1, str(navs))
+        check("A11Y", "the blank's explanation is in what a screen reader is given",
+              "This function is blank." in spoken and "SFARI counts a function with no score as zero in the index." in spoken
+              and "NWI did not answer. Inspect NWI + 3DEP hillshade for floodplain features." in spoken)
+        check("A11Y", "the scenario and function shown are marked as such",
+              await cdp.js(f"document.querySelector('[data-scenario=\"existing\"]').getAttribute('aria-pressed') === 'true' && "
+                           f"document.querySelector('[data-scenario=\"s2\"]').getAttribute('aria-pressed') === 'false' && "
+                           f"document.querySelector('[data-function=\"{FC}\"]').getAttribute('aria-current') === 'true' && "
+                           f"document.querySelectorAll('[aria-current]').length === 1 && document.getElementById('rv-status').getAttribute('aria-live') === 'polite'"))
+        contrast = json.loads(await cdp.js(CONTRAST_JS))
+        result["accessibility"]["contrast"] = contrast
+        check("A11Y", "every text has enough contrast with what is behind it", contrast["belowCount"] == 0 and contrast["texts"] > 200, str(contrast))
+        await cdp.call("Emulation.setDeviceMetricsOverride", width=320, height=800, deviceScaleFactor=1, mobile=False)
+        await asyncio.sleep(0.3)
+        narrow = json.loads(await cdp.js("JSON.stringify({ page: document.documentElement.scrollWidth, window: window.innerWidth })"))
+        result["accessibility"]["narrow"] = narrow
+        check("A11Y", "at 320 px wide the page does not scroll sideways", narrow["page"] <= narrow["window"] + 1, str(narrow))
+        await shot(cdp, out / "shots" / "06-narrow-320px.png")
+        await cdp.call("Emulation.setDeviceMetricsOverride", width=1440, height=1000, deviceScaleFactor=1, mobile=False)
 
         # ------------------------------------------------------------ S07: the four evidence records
         wants = {
@@ -549,6 +642,35 @@ async def run(out: Path, samples: int, large_mb: int) -> dict:
         keep("notices-before-the-shared-format", notices["before-the-shared-format"])
         await shot(cdp, out / "shots" / "05-an-older-file-with-notices.png")
 
+        # ------------------------------------------------------------ a file the published web tool saved
+        if saved_by_tool:
+            import re
+            says = json.loads(Path(tool_says).read_text(encoding="utf-8")) if tool_says else {}
+            rail = says.get("rail", "")
+            st = await open_file(cdp, saved_by_tool)
+            head = await cdp.text(".rv-head") or ""
+            index = keep("saved-by-the-web-tool-index", await cdp.text(".rv-index"))
+            owners = await cdp.text(".rv-owners") or ""
+            notices_text = await cdp.text(".rv-notices") or ""
+            m = re.search(r"(\d\.\d\d) ECOSYSTEM CONDITION INDEX Physical (\d\.\d\d) Chemical (\d\.\d\d) Biological (\d\.\d\d)", rail)
+            count = re.search(r"(\d+) / 20 functions scored", rail)
+            rows = json.loads(await cdp.js("JSON.stringify([...(document.querySelectorAll('.rv-index .rv-numbers')[0] || document.createElement('table')).querySelectorAll('tbody tr')].map(r => [...r.children].map(c => c.innerText.trim())))"))
+            shown_eci = (await cdp.text(".rv-eci") or "").strip()
+            result["savedByTheWebTool"] = {"bytes": saved_by_tool.stat().st_size, "sha256": digests_before[saved_by_tool.name], "timings": st["timings"],
+                                           "head": head, "notices": notices_text, "owners": owners, "toolRail": rail, "pageIndex": shown_eci,
+                                           "pageSubIndices": [r[1] for r in rows], "function": says.get("blank")}
+            check("TOOL", "a file the published web tool saved opens", st["refused"] is None and st["ready"] and st["digest"] == digests_before[saved_by_tool.name],
+                  str(st["refused"]))
+            check("TOOL", "the page shows the index the web tool showed", bool(m) and shown_eci == m.group(1) and [r[1] for r in rows] == [m.group(2), m.group(3), m.group(4)],
+                  f"page {shown_eci} {[r[1] for r in rows]} tool {m.groups() if m else rail[:120]}")
+            check("TOOL", "the page counts the scored functions as the web tool did",
+                  bool(count) and f"{count.group(1)} of 20 functions have a score." in index, index[:160])
+            check("TOOL", "its evidence records are read as the reach's", "The desktop evidence belongs to the reach (22 records in this file)" in owners, owners)
+            check("TOOL", "the reader changed nothing in it", notices_text == "", notices_text[:200])
+            await click(cdp, f'[data-function="{FC}"]')
+            keep("saved-by-the-web-tool-floodplain-connectivity", await cdp.text(".rv-function"))
+            await shot(cdp, out / "shots" / "07-a-file-the-web-tool-saved.png")
+
         # ------------------------------------------------------------ a large file
         st = await open_file(cdp, large)
         result["timings"]["largeFile"] = {**large_info, **st["timings"], "heapMb": await heap_mb(cdp)}
@@ -625,6 +747,9 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=str(HERE / "dist" / "review-evidence"))
     ap.add_argument("--samples", type=int, default=5, help="times the main file is opened again in one browser")
     ap.add_argument("--large-mb", type=int, default=25, help="the size of the large file with photos")
+    ap.add_argument("--browser", default=EDGE, help="another Chromium browser's program (default: Edge)")
+    ap.add_argument("--tool-file", default="", help="an assessment file the published web tool saved, opened too")
+    ap.add_argument("--tool-says", default="", help="a JSON file with what the web tool showed for it: {\"rail\": the score rail's text}")
     a = ap.parse_args()
-    got = asyncio.run(run(Path(a.out), a.samples, a.large_mb))
+    got = asyncio.run(run(Path(a.out), a.samples, a.large_mb, a.browser, a.tool_file, a.tool_says))
     raise SystemExit(1 if got["failed"] else 0)

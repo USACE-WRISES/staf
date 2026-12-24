@@ -36,6 +36,9 @@ const CONFIDENCE: Record<string, string> = { H: 'high', M: 'medium', L: 'low' }
 const BAND_CLASS: Record<string, string> = { F: 'rv-band-f', AR: 'rv-band-ar', NF: 'rv-band-nf' }
 const BAND_SHORT: Record<string, string> = { Functioning: 'F', 'Functioning-at-Risk': 'AR', 'Non-Functioning': 'NF' }
 
+/** A table that scrolls sideways in its own box on a narrow screen, so the page itself never does. */
+const scroll = (table: Tag): Tag => h.div(table, { class: 'rv-scroll' })
+
 const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
 const list = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`)
 const fnName = (id: string) => FN_LIST.find((f) => f.id === id)?.name ?? id
@@ -218,10 +221,10 @@ function functionPanel(model: ReviewModel, scenario: ReviewScenario, f: ReviewFu
     h.div(`Function ${f.position} of ${scenario.functions.length} · ${f.category} · ${scenario.name}`, { class: 'rv-eyebrow' }),
     h2(f.name, { id: 'rv-fn-title' }),
     scoreBlock(f),
-    h.table(caption('Metrics of this function'),
+    scroll(h.table(caption('Metrics of this function'),
       h.thead(h.tr(h.th('Metric', { scope: 'col' }), h.th('Rating', { scope: 'col' }), h.th('Desktop evidence', { scope: 'col' }),
         h.th('Note and photos', { scope: 'col' }))),
-      h.tbody(...rows), { class: 'rv-table rv-metrics' }),
+      h.tbody(...rows), { class: 'rv-table rv-metrics' })),
     h.p('The desktop evidence belongs to the reach. It is the same in every scenario. Ratings, notes and photos belong to the scenario shown.',
       { class: 'rv-sub' }))
 }
@@ -242,12 +245,12 @@ function indexPanel(scenario: ReviewScenario): Tag {
       { class: 'rv-eci-row' }))
     body.push(h.div('Ecosystem Condition Index', { class: 'rv-label' }))
     body.push(h.p(`Unrounded ${pyFixed(sc.ecosystemConditionIndexRaw, 6)}. It is the mean of the three sub-indices below.`, { class: 'rv-sub' }))
-    body.push(h.table(caption('Sub-indices'),
+    body.push(scroll(h.table(caption('Sub-indices'),
       h.thead(h.tr(h.th('Outcome', { scope: 'col' }), h.th('Sub-index', { scope: 'col' }), h.th('Unrounded', { scope: 'col' }),
         h.th('Weighted sum of its maximum', { scope: 'col' }))),
       h.tbody(...OUTCOMES.map((k) => h.tr(h.th(OUTCOME_NAME[k], { scope: 'row' }), h.td(pyFixed(sc.subIndices[k], 2)),
         h.td(pyFixed(sc.subIndicesRaw[k], 6)), h.td(`${pyG(sc.outcomes[k].weighted)} of ${pyG(sc.outcomes[k].max)}`)))),
-      { class: 'rv-table rv-numbers' }))
+      { class: 'rv-table rv-numbers' })))
   }
   body.push(h.p(`${scenario.scoredCount} of ${total} functions have a score.`))
   if (scenario.blank.length) {
@@ -269,9 +272,9 @@ function indexPanel(scenario: ReviewScenario): Tag {
         h.td(label === undefined ? 'none scored' : pyFixed(sc.categorySubIndices[cat], 2)),
         h.td(label === undefined ? '' : h.span(label, { class: 'rv-band ' + BAND_CLASS[BAND_SHORT[label]] })))
     })
-    body.push(h.table(caption('Functional categories'),
+    body.push(scroll(h.table(caption('Functional categories'),
       h.thead(h.tr(h.th('Category', { scope: 'col' }), h.th('Mean of its scored functions', { scope: 'col' }), h.th('Label', { scope: 'col' }))),
-      h.tbody(...rows), { class: 'rv-table rv-numbers' }))
+      h.tbody(...rows), { class: 'rv-table rv-numbers' })))
     body.push(h.p('A category uses only the functions that have a score. The index counts every function. A blank and an entered 0 give the same index, and they can give different category labels.',
       { class: 'rv-sub' }))
   }
@@ -287,7 +290,7 @@ function comparisonPanel(model: ReviewModel): Tag | null {
     }
     return null
   }
-  const head: Tag[] = [h.th('', { scope: 'col' }), h.th(cmp.names[0], { scope: 'col' })]
+  const head: Tag[] = [h.th(h.span('Measure', { class: 'rv-hidden' }), { scope: 'col' }), h.th(cmp.names[0], { scope: 'col' })]
   for (const name of cmp.names.slice(1)) head.push(h.th(name, { scope: 'col' }), h.th('Change', { scope: 'col' }))
   const body: Tag[] = []
   let group: string | null = null
@@ -308,7 +311,8 @@ function comparisonPanel(model: ReviewModel): Tag | null {
   }
   return section({ class: 'rv-compare', 'aria-labelledby': 'rv-compare-title' },
     h2('The scenarios side by side', { id: 'rv-compare-title' }),
-    h.div(h.table(h.thead(h.tr(...head)), h.tbody(...body), { class: 'rv-table rv-numbers' }), { class: 'rv-scroll' }),
+    scroll(h.table(caption('The index, the sub-indices and each function score, by scenario'), h.thead(h.tr(...head)), h.tbody(...body),
+      { class: 'rv-table rv-numbers' })),
     h.p('A change is the difference of the two rounded values, as SFARI shows it. A blank cell has no change.', { class: 'rv-sub' }))
 }
 
