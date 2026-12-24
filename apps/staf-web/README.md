@@ -230,11 +230,12 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
 - **Files** (`src/files/`, `src/session/`): Save and Open, Get Forms and the report downloads, made in
   the page (the assessment file, CSV, GeoJSON, workbooks, the reportlab PDFs).
 - **What Open says** (`src/session/opened.ts`, `src/session/sfariOpened.ts`, `src/session/easiOpened.ts`,
-  2026-12-23 and 24): the readers take a file as the Shiny readers do and never refuse a scenario list
-  or an entry. A file the tools wrote opens as before, with nothing said. For a file changed by hand,
-  damaged, or screened under another method, Open shows a dialog, "Opened with changes", naming what it
-  left out or did not use. The Shiny tools say none of this. `tests/opened.test.ts`,
-  `tests/easi-opened.test.ts`, `tests/easi-reopen.test.ts`.
+  `src/session/deepOpened.ts`, 2026-12-23 and 24): the readers take a file as the Shiny readers do and
+  never refuse a scenario list or an entry. A file the tools wrote opens as before, with nothing said.
+  For a file changed by hand, damaged, or screened under another method, Open shows a dialog, "Opened
+  with changes", naming what it left out or did not use. The Shiny tools say none of this.
+  `tests/opened.test.ts`, `tests/easi-opened.test.ts`, `tests/easi-reopen.test.ts`,
+  `tests/deep-opened.test.ts`.
   - In all three tools: a scenario the reader did not take (a repeated id, no id, a name that cannot be
     used, more than 10), a file saved on a scenario that was not read, and a missing or repeated
     Existing Conditions. The next Save would write the file without them.
@@ -288,6 +289,87 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
     given and asks the page for nothing. Not made: the report's PDF, the desktop metrics PDF and the
     workbook, which are made when they are asked for. With the data host out of reach Open says the
     scoring method could not be read.
+  - In DEEP: a file carries the whole assessment its values were scored against (its metrics and
+    reference curves inlined), and the scores are worked out again from that copy on Open. The Shiny
+    DEEP, and this app before 2026-12-24, took the file's word for which published version the copy
+    is: a file with a curve changed opened under the published version's name and status and was
+    scored on the changed curve, with nothing said. Now the copy is held to the library before
+    anything is scored (`deepOpened.ts`, with `deepAssess.ts` `listedVersions`):
+    - Its content digest is worked out in the page, as the library works it out (StreamCurves'
+      `content_digest`: the canonical JSON of the metrics with their curves, and the region's code).
+      `tests/deep-opened.test.ts` holds it to the recorded digest of every version in `apps/library`.
+    - **Not opened**, with the reason in a dialog, "File not opened", that stays up: a copy whose
+      content is not what the digest it states says; one that names a version whose published content
+      is another (a curve or a unit changed and the digest worked out again, a function taken out,
+      another version's content); one that names a version the library does not list while its
+      content is a listed version's; one the file's own record (`toolData.provenance`) does not name,
+      by assessment, version or digest; one that names itself in two ways (its version, its library
+      block, its ref, two digests); and one DEEP cannot score (`bundleProblems`: the Shiny DEEP's
+      checks of an uploaded bundle, a function listed twice, a curve set with no curve, and the kinds
+      scoring reads). DEEP scores only an assessment whose content it can account for, so there is no
+      opening such a file "as it is": its values can be read in the file itself.
+    - **The file's record is what ties its values to an assessment.** Every file of the shared format
+      has one (the tools write it on every Save), so a file of that format without one is not opened:
+      with the record gone, another published version put in its place would score the values with
+      nothing to say it is another. A file from before DEEP kept the record opens, and Open says once
+      that it cannot tell.
+    - **A file another program wrote out again** can hold every value unchanged and write whole numbers
+      without their decimal point, which changes the digest's text and nothing else. Where the
+      published copy of the version it names is at hand and the file's metrics, curves and region code
+      are that copy's value for value, the published copy stands in for the file's, and that is said.
+      With no copy at hand such a file is not opened.
+    - **The library's status, as of today, is the one a published version shows**, whatever the file
+      says: a Draft stays a Draft with its notice, a version since promoted reads as promoted. Where
+      the file's copy differs from the published one outside its curves (its statement of its
+      coverage, the metrics it does not score, its name), the published copy is shown and saved, and
+      that is said. A file that names no version is shown as the published version its curves are.
+      A version the library lists and no longer offers in DEEP still opens on its published curves,
+      and that is said. Preliminary and Final are the library's words: a version it lists under
+      another word (Retired, Revised, Under review) reads as a Draft, whatever the file calls it.
+      With no published copy at hand (a version no longer offered, or a copy that could not be read)
+      only the curves were held to the library, and Open says that the rest is the file's own.
+    - **An assessment the library does not publish is the file's own.** It is scored on the curves the
+      file holds, and it is shown as a Draft whatever status the file gives it, with the Draft's
+      notice. Its own statement of its coverage is held to its metrics and to the exclusions it
+      documents (one that does not match is dropped, and the count from the metrics shown). Said at
+      each Open.
+    - With the library out of reach (no connection and nothing kept from an earlier visit) the copy is
+      still held to its own digest and to the file's record, and Open says it was not checked
+      against the published one. It is shown as a Draft until it can be checked, for the same reason.
+      A version read on an earlier visit is kept by the page, and is checked as usual.
+    - Of each scenario's values, one entry at a time: a value that is no number is left blank and
+      named (the page scored one at the far end of its curve), and a desktop value among them is
+      computed again; a number written as text is read as the number; a curve set the metric does not
+      have is dropped (the metric is scored on the set DEEP chooses for the reach, where the page
+      scored it on another set than the report named); a metric marked not applicable by something
+      that is neither true nor false is taken as applicable (the text "false" used to take a value
+      out of the score); an entry for a metric the assessment does not hold, an entry that is no
+      record, a note that is no text and photos that are no list are left out. A scenario whose
+      values are no values is shown empty, and values with no assessment to score them against are
+      left out, each said. A photo that is not saved in the file as an image is not shown, as in SFARI.
+    - A file that cannot be shown whole is refused before the page changes: every scenario's function
+      pages, list, rail, scenario bar, report dialog, CSV, GeoJSON, Get Forms list, the comparison and
+      the file Save writes are made once on a worksheet that is not on the page (`worksheet.ts`
+      `drawCheck`). Not made: the PDFs and the workbook, which say so themselves when they fail.
+    - A desktop value its assessor emptied stays empty: Open computes the desktop values again for
+      the metrics with no entry, and no longer fills one the assessor took out (`computeDone`).
+    - A Draft's notice raised for a file being opened is not replaced by one of the page's own (a
+      lookup of the assessments for the site that was on the page, landing late): Use the Draft
+      would then take the page's Draft, and the file would never open (`throughDraftNotice`). Such a
+      lookup ends when a later one starts, when a file goes on the page and on Clear.
+    - Open waits on the worksheet's code and on the library. A file chosen after it, or Clear,
+      meanwhile, ends it before it reaches the page (`openGen`). A choice of assessment still being
+      read for the page as it was (Change, Use the Draft, a `?assessment=` link, the page's own Draft
+      notice) does not land on a file opened meanwhile, where it emptied the file's values
+      (`pageEpoch`, `dropDraftNotice`). `tests/deep-open-page.test.ts` runs these on the page's own
+      code without a page.
+    - Left as it is: a complete assessment with values for only some functions gives its index over
+      the functions entered, named the Ecosystem Condition Index, in the rail and in the report's
+      files. The rail says how many functions are scored. That is the method's rule (the same in a
+      new assessment while it is being entered), not Open's.
+    - `parity/deep_reopen_probe.py` drives a browser through all of it against a build: a site
+      delineated, a complete, a partial and a Draft assessment entered and saved, and the files above
+      opened.
   - **Open is all or nothing, in all three tools** (`app/tool.ts`). A saved site whose watershed or
     reach the map cannot draw or frame is refused before anything changes (`basin.ts` `drawable`
     makes the layers once, off the map). If putting a file on the page still stops part way (the line between a
@@ -295,8 +377,8 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
     file and some of what was there before, and Save would write the two as one file: the page is
     cleared instead, and Open says so in its own words (`putOnPage`; what a library said goes to the
     console). A site that is not drawn stops Open the same way, where before the worksheet was
-    restored with no site under it and the page said the file was loaded. SFARI and DEEP have no
-    check like EASI's `drawCheck`: a value of the wrong kind in one of their files can still stop a
+    restored with no site under it and the page said the file was loaded. SFARI has no check like
+    EASI's and DEEP's `drawCheck`: a value of the wrong kind in one of its files can still stop a
     card or the report after Open.
   - `tests/easi-reopen.test.ts` runs Open, the worksheet's own Save and Open again under the real
     method, read from the library's own method files in this repository (`tests/easiMethod.ts`), so it
@@ -320,8 +402,9 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   - Text that is markup to what draws it is written as text: the cross-section plot's source line
     (the plot reads a few tags, a link among them), and in the PDFs, where a paragraph's text is
     markup too, every text of a screening in EASI's, and the stream's name and a saved evidence text
-    in SFARI's. DEEP's PDFs still take the stream's name, a measured value and the texts of the
-    assessment a file carries as a paragraph's markup, as its Shiny report does.
+    in SFARI's, and in DEEP's every text of the assessment a file carries, the stream's name and each
+    value's source (`deep/reportpdf.ts`; the field worksheet and the metrics list wrote theirs as
+    text already). `tests/deep-pdf.test.ts`.
   - A saved evidence record's source address is made a link, on the page or in a PDF, only when it is
     a web address (`shared/embedded.ts` `webAddress`). It can still be any web address, under any
     words the file gives: SFARI's Get Forms list shows such a link as the file has it.
