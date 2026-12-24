@@ -229,17 +229,111 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   `tests/xsimage.test.ts` hold its layout to matplotlib's; `parity/xsimage_compare.py` compares the pixels.
 - **Files** (`src/files/`, `src/session/`): Save and Open, Get Forms and the report downloads, made in
   the page (the assessment file, CSV, GeoJSON, workbooks, the reportlab PDFs).
-- **What Open says** (`src/session/opened.ts`, `src/session/sfariOpened.ts`, 2026-12-23): the readers
-  take a file as the Shiny readers do and never refuse a scenario list or an entry. A file the tools
-  wrote opens as before, with nothing said. For a file changed by hand or damaged, Open shows a dialog,
-  "Opened with changes", naming what it left out (a dialog, since the worksheet a file opens onto lies
-  over the page's notifications). The Shiny tools say none of this. `tests/opened.test.ts`.
+- **What Open says** (`src/session/opened.ts`, `src/session/sfariOpened.ts`, `src/session/easiOpened.ts`,
+  2026-12-23 and 24): the readers take a file as the Shiny readers do and never refuse a scenario list
+  or an entry. A file the tools wrote opens as before, with nothing said. For a file changed by hand,
+  damaged, or screened under another method, Open shows a dialog, "Opened with changes", naming what it
+  left out or did not use. The Shiny tools say none of this. `tests/opened.test.ts`,
+  `tests/easi-opened.test.ts`, `tests/easi-reopen.test.ts`.
   - In all three tools: a scenario the reader did not take (a repeated id, no id, a name that cannot be
     used, more than 10), a file saved on a scenario that was not read, and a missing or repeated
     Existing Conditions. The next Save would write the file without them.
   - In SFARI: a function score that is not a whole number from 0 to 15 is left blank, so the index is
     never worked out from it, and the saved value is named. The functions an older file marks Not
     Applicable are named too: the reader drops the mark, so each shows its saved score or is blank.
+  - In EASI: a saved screening is shown as saved, each scenario scored again from the stored report
+    with no new screening. The scoring method the file names for it is held against this EASI's.
+    Another method, no method, or the same version from another package is said, with what is the
+    file's (the screening's ratings and the score each gives) and what this EASI works out from them
+    (the index and its sub-indices).
+    Save then writes back what the file said, never this EASI's method for a screening it did not run,
+    and the report's CSV, GeoJSON and PDF name whose method gave what (`identity.ts` `scoringMethodLine`).
+    The Shiny EASI raises a twelve-second notice for another method, says nothing for the rest, and
+    marks the file with its own method on Save.
+  - Also said in EASI, of the screening: an index, sub-index or function score the file's own ratings
+    do not give, and under this EASI's method any other total the file holds for the screening (its
+    counts, its coverage); a rating that is not Good, Fair or Poor (its row is handed on unrated, with
+    no score of its own, so the count and the function's card say what the index does); a rating or a
+    score written beside the screening's own; an entry that is no row, a second row for a metric, a
+    row for a metric the method does not have; an entry that is not text where EASI writes text
+    (shown blank); a scoring record that cannot be read, or that gives another rating than the row's;
+    and a row of one of this EASI's metrics that is named or filed otherwise than this EASI names and
+    files it. The last holds under any method: the worksheet lists the functions by this EASI's names,
+    and each outcome's coverage is counted by this EASI's functions, whoever rated the metrics. (What
+    belongs to how a rating was reached, the method's title for the metric and its scale, is held under
+    this EASI's method only.)
+  - Every metric is counted. A metric with no row is given one with no rating, as a screening writes
+    for a metric it could not rate. A row marked as left out of the count, or marked as only a
+    scenario marks a row (rated by hand, from an observation, from the cross-section), is the
+    screening's own row again: no screening on this page writes either. So the count, the coverage
+    and the report never read as more complete than the ratings are, under any method.
+  - What Open cannot hold to anything stays the file's: a rating, an evidence text, a row's criteria
+    text or a cross-section record changed consistently in the file. Open shows a saved screening, it
+    does not screen the site again. (A row's criteria text names the site's reference region, which
+    the page knows only once a screening has read the regions, so it is not worked out again.)
+  - And of each scenario, one entry at a time, the rest of the scenario kept: a rating changed by hand
+    that is no rating, or is on a metric the screening lacks; an observation no EASI saves; a metric's
+    cross-section record that cannot be used, or that a screening with no cross-section could not have
+    (its rating stays as one changed by hand, and reads so); an entry this EASI does not have. Only
+    when no single entry explains it does a whole part of a scenario go.
+  - It is said once. Under this EASI's method the report Open hands the worksheet carries the roll-up
+    its rows give, so the file Save then writes agrees with itself and opens with nothing more to say.
+    A screening under another method keeps the file's own numbers and the file's own naming of its
+    method, and that is said at each Open.
+  - A screening that cannot be scored is refused, as before. So is one whose entries could not be
+    checked, and one that cannot be shown: before Open changes anything, every scenario's cards, list,
+    rail, report dialog (made by the function that shows it), Get Forms list, CSV and GeoJSON, the
+    Compare dialog and the plot of every section that has its profile are made once on a worksheet
+    that is not on the page (`worksheet.ts` `drawCheck`). The check changes nothing of what it is
+    given and asks the page for nothing. Not made: the report's PDF, the desktop metrics PDF and the
+    workbook, which are made when they are asked for. With the data host out of reach Open says the
+    scoring method could not be read.
+  - **Open is all or nothing, in all three tools** (`app/tool.ts`). A saved site whose watershed or
+    reach the map cannot draw or frame is refused before anything changes (`basin.ts` `drawable`
+    makes the layers once, off the map). If putting a file on the page still stops part way (the line between a
+    clicked reach and the reach it is scored at cannot be drawn, say), the page would hold some of the
+    file and some of what was there before, and Save would write the two as one file: the page is
+    cleared instead, and Open says so in its own words (`putOnPage`; what a library said goes to the
+    console). A site that is not drawn stops Open the same way, where before the worksheet was
+    restored with no site under it and the page said the file was loaded. SFARI and DEEP have no
+    check like EASI's `drawCheck`: a value of the wrong kind in one of their files can still stop a
+    card or the report after Open.
+  - `tests/easi-reopen.test.ts` runs Open, the worksheet's own Save and Open again under the real
+    method, read from the library's own method files in this repository (`tests/easiMethod.ts`), so it
+    needs no data layout. `parity/easi_reopen_probe.py` runs all of it in a browser: it screens a site,
+    saves, writes the files no tool writes from the saved one, opens each, opens what Save then wrote,
+    and records what the page said and whether a person could see it.
+- **What a file holds is never markup** (`src/app/htm.ts`, `src/app/pyjson.ts`, 2026-12-24): the markup
+  writer takes any plain object among a tag's arguments as its attributes, as htmltools does, and the
+  tools pass a file's values as a tag's children. A file that held an object where a tool writes text
+  could so put attributes, an event handler or a whole tag into the page, in all three tools (the
+  Shiny tools, which build their pages by the same rule, were not looked at). Now an object read from
+  a file (`pyjson.ts` `wasRead`) is never taken as attributes, an attribute is written only under a
+  name that is one, a handler only from markup the code itself wrote (`HTML`), an address only when it
+  is a place in or beside the page, a web or mail address, or content the page itself holds, and a
+  style only when it loads nothing. A number among a tag's children is written as its text, and
+  anything else that is no text is dropped, so a value of the wrong kind never stops a card.
+  `tests/htm-safe.test.ts`.
+  - The first rule is the one that counts for what is harmless by itself (a class, a title, a web
+    address), so a copy of a scenario's entries made through JSON is marked as read again
+    (`pyjson.ts` `asRead`).
+  - Text that is markup to what draws it is written as text: the cross-section plot's source line
+    (the plot reads a few tags, a link among them), and in the PDFs, where a paragraph's text is
+    markup too, every text of a screening in EASI's, and the stream's name and a saved evidence text
+    in SFARI's. DEEP's PDFs still take the stream's name, a measured value and the texts of the
+    assessment a file carries as a paragraph's markup, as its Shiny report does.
+  - A saved evidence record's source address is made a link, on the page or in a PDF, only when it is
+    a web address (`shared/embedded.ts` `webAddress`). It can still be any web address, under any
+    words the file gives: SFARI's Get Forms list shows such a link as the file has it.
+- **Notices over the worksheet** (`page/css/shell/staf-shell.css`, 2026-12-24): Bootstrap puts the page's
+  notifications at layer 1090 and the tools' styles put a worksheet at 1150, so a notice raised on the
+  Assessment step was drawn under the worksheet and never seen ("Assessment loaded. Resuming.", a
+  download that could not be made, the new-version notice with its Reload). The web app's shell
+  stylesheet now puts the notifications at 1350, over the worksheet, the bar and an open dialog. A
+  step's own progress notice (the desktop metrics being computed, the desktop evidence being pulled)
+  stays out of sight while the shown tool's worksheet is open, as it was beneath it: the worksheet
+  shows that progress itself. This copy is edited here, which `copy_page.py --check` reports (it then
+  exits 1, and nothing gates on it) and never overwrites: the Shiny shell does not have the rules.
 - **Photos outside the file** (`src/shared/embedded.ts`): the tools save a photo as image data inside
   the assessment file. A photo record with any other address (a web address, a path) is kept as saved
   and never given to an image tag, in SFARI's and DEEP's rows and reports, so opening a file asks no
@@ -405,6 +499,11 @@ npm run build      # into docs/app/ (the website section), then the Jekyll check
 npm run build:review   # the review page, into dist/review/ (never docs/app/)
 ```
 
+- `npm test` skips what needs the local layout (`STAF_WEB_DATA`) where that is not. EASI's scoring does
+  not: without the layout, `tests/easiMethod.ts` reads the adopted method from the library's own files
+  in this repository (still held to the app's pin), so EASI against its Python (`tests/easi.test.ts`,
+  all but the prefetch from the bundle), its report PDFs byte for byte (`tests/easi-pdf.test.ts`) and
+  Open under the real method (`tests/easi-reopen.test.ts`) run on any checkout.
 - `proof.html` measures what a click costs and checks pulls against the stored medians:
   `?vpu=0108&pulls=20`, and `&data=https://huggingface.co/datasets/gtmenichino/staf-data/resolve/main/`
   to read from Hugging Face instead of the local layout.
