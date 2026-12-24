@@ -50,6 +50,9 @@ type RegionStatus = keyof typeof REGION_STATUS
 /** What the tools read: the bundle's networks, catchments and values, and the point tables. */
 export type AppData = EasiData & { points: PointTables }
 
+/** A stop while a file is put on the page that Open words itself (putOnPage says it as it is). */
+class OpenStop extends Error {}
+
 export class Tool {
   readonly key: ToolKey
   readonly root: HTMLElement
@@ -423,6 +426,37 @@ export class Tool {
     })
   }
 
+  /** The changes an Open makes to the page, all or none. ``apply`` puts an opened file on the page. If it
+   * stops part way, the page would hold some of the file and some of what was there before, and Save
+   * would write the two as one file: neither is kept. The page is cleared and the failure thrown on, for
+   * Open to say. (Open itself replaces what was on the page, so nothing is lost that it would have kept.) */
+  private putOnPage(apply: () => void): void {
+    try {
+      apply()
+    } catch (err) {
+      console.warn('Open stopped part way, and the page was cleared', err)
+      try {
+        this.clear()
+      } catch {
+        // the failure said is the one that stopped Open
+      }
+      // (a stop Open worded itself is said; another's words, a map library's say, stay in the console)
+      const why = err instanceof OpenStop ? ` (${err.message})` : ''
+      throw new Error(`the file could not be shown, and the page was cleared${why}.`)
+    }
+  }
+
+  /** Open, before it changes the page: a saved site the map cannot draw is refused. */
+  private siteDrawable(d: Record<string, any>): void {
+    if (Object.keys(d).length && !this.basin!.drawable(d)) throw new Error('the saved site cannot be drawn on the map.')
+  }
+
+  /** Open, putting a file on the page: the saved site drawn, or Open stops (putOnPage clears the page).
+   * Without this the worksheet would be restored with no site under it. */
+  private restoreSite(d: Record<string, any>, center: [number, number] | null = null): void {
+    if (!this.basin!.restore(d, center, true)) throw new OpenStop('the saved site could not be drawn on the map')
+  }
+
   /** The scenarios the reader left out of a file, as lines for sayOpened (never a reason not to open). */
   private scenarioLines(text: string, scenarios: unknown): string[] {
     try {
@@ -518,29 +552,56 @@ export class Tool {
     return hit ? flowlineAt(this.data.src, 'bundle/v2/', hit.region, hit.rows[0]) : null
   }
 
-  /** EASI's _load_session. */
+  /** EASI's _load_session: the screening as it was saved, each scenario scored again from the stored
+   * report. What the file's screening ran under and what Open did not use are said in a dialog
+   * (session/easiOpened.ts), as SFARI's and DEEP's Open say theirs: the Shiny EASI's twelve-second
+   * notice is easy to miss, and says nothing of what Save then writes. */
   private async openEasi(text: string): Promise<void> {
-    const ws = await this.loadEasi()
-    const [{ load, savedPoint, methodChanged }, { screened }, { scoringMethod }] = await Promise.all([
-      import('../session/easi'), import('../tools/easi/worksheet'), import('../tools/easi/identity')])
+    const ws = await this.loadEasi().catch((err) => {
+      // with the data host out of reach a browser says only that the fetch failed, each in its own words
+      if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message)) {
+        throw new Error("EASI's scoring method could not be read. Check the connection and try again.")
+      }
+      throw err
+    })
+    const [{ easiScoring, load, savedPoint }, { easiOpened }, { drawCheck, screened }] = await Promise.all([
+      import('../session/easi'), import('../session/easiOpened'), import('../tools/easi/worksheet')])
     const st = load(text)
+    let opened: ReturnType<typeof easiOpened>
+    try {
+      opened = easiOpened(text, st, easiScoring())
+    } catch {
+      // a screening whose entries could not be held against what EASI writes is not opened on trust
+      throw new Error('the saved screening could not be checked.')
+    }
+    // a screening that did not run under this EASI's method keeps what the file says of it (Save, the report)
+    const under = ['another', 'unnamed', 'another-package'].includes(opened.standing) ? { standing: opened.standing, method: st.method } : null
     const d = st.delineation
     const point = savedPoint(d)
-    this.cancelReport()
-    this.basin!.invalidate()                     // late results of the last pick are dropped
     const has = Object.keys(d).length > 0
     const anchor = point ? (d.siteAnchor ?? null) : null
     const screening = st.screening
-    const base = has && screening ? screened(d, screening.huc12 ?? null, screening.report) : null
-    if (has) this.basin!.restore(d, point ? [point[0], point[1]] : null)
-    this.identify!.restore(point, anchor, point ? [point[0], point[1]] : null, (c) => this.findReach(c))
-    ws.restore(base, st.notes, st.scenarios)
-    this.guard.markSaved()                       // just opened: nothing unsaved yet
-    this.setStep(base ? 'assess' : has ? 'basin' : 'identify')
+    // (the report as Open hands it on: the file's own, unless something in it was put right)
+    const base = has && screening ? screened(d, screening.huc12 ?? null, opened.report ?? screening.report) : null
+    this.siteDrawable(d)
+    try {
+      // everything the worksheet would draw and write for the file, made once off the page
+      drawCheck(base, st.notes, opened.scenarios, under)
+    } catch (err) {
+      console.warn('EASI: the saved screening cannot be shown', err)
+      throw new Error('the saved screening cannot be shown.')
+    }
+    this.putOnPage(() => {
+      this.cancelReport()
+      this.basin!.invalidate()                   // late results of the last pick are dropped
+      if (has) this.restoreSite(d, point ? [point[0], point[1]] : null)
+      this.identify!.restore(point, anchor, point ? [point[0], point[1]] : null, (c) => this.findReach(c))
+      ws.restore(base, st.notes, opened.scenarios, under)
+      this.guard.markSaved()                     // just opened: nothing unsaved yet
+      this.setStep(base ? 'assess' : has ? 'basin' : 'identify')
+    })
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
-    this.sayOpened(this.scenarioLines(text, st.scenarios))
-    const changed = methodChanged(st.method, scoringMethod())
-    if (changed && base) notify(changed, { type: 'warning', seconds: 12 })
+    this.sayOpened(opened.notes)
   }
 
   /** _with_anchor: the saved site's source attached to its delineation (existing keys keep their place). */
@@ -573,16 +634,19 @@ export class Tool {
     let d = st.delineation
     const anchor = s.savedAnchor(d)
     const pt = s.savedPoint(d)
-    this.cancelReport()
-    this.basin!.invalidate()
-    if (anchor && pt && Object.keys(d).length) d = this.attachAnchor(d, anchor, s.comid(anchor))
-    const dd = d.delineation ?? {}
-    if (Object.keys(d).length) this.basin!.restore(d)
-    this.identify!.restore(pt, anchor, dd.snapped_lat != null ? [dd.snapped_lat, dd.snapped_lon] : null, (c) => this.findReach(c))
-    ws.restore(st.evidence, st.cross_section, opened.scenarios)
-    this.guard.markSaved()
-    if (!anchor && pt) this.identify!.resnap(pt[0], pt[1])
-    this.setStep('review')
+    this.siteDrawable(d)
+    this.putOnPage(() => {
+      this.cancelReport()
+      this.basin!.invalidate()
+      if (anchor && pt && Object.keys(d).length) d = this.attachAnchor(d, anchor, s.comid(anchor))
+      const dd = d.delineation ?? {}
+      if (Object.keys(d).length) this.restoreSite(d)
+      this.identify!.restore(pt, anchor, dd.snapped_lat != null ? [dd.snapped_lat, dd.snapped_lon] : null, (c) => this.findReach(c))
+      ws.restore(st.evidence, st.cross_section, opened.scenarios)
+      this.guard.markSaved()
+      if (!anchor && pt) this.identify!.resnap(pt[0], pt[1])
+      this.setStep('review')
+    })
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
     this.sayOpened(opened.notes)
   }
@@ -601,15 +665,23 @@ export class Tool {
       if (life && life !== lifecycleStatus(st.assessment)) st.assessment = { ...st.assessment, lifecycle: life }
     }
     const notes = this.scenarioLines(text, st.scenarios)
-    this.throughDraftNotice(st.assessment, () => this.restoreDeep(ws, s, sf, st, notes))
+    this.siteDrawable(st.delineation)
+    // (the file goes on the page once a Draft's notice is accepted, after Open itself has returned: a
+    // failure then is said here)
+    this.throughDraftNotice(st.assessment, () => {
+      try {
+        this.restoreDeep(ws, s, sf, st, notes)
+      } catch (err) {
+        notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
+        this.guard.soon()
+      }
+    })
   }
 
   /** _restore_session: an opened file's site, its assessment and its scenarios on screen; ``notes``
    * are what Open left out of its scenarios. */
   private restoreDeep(ws: Awaited<ReturnType<Tool['loadDeep']>>, s: typeof import('../session/deep'),
     sf: typeof import('../session/sfari'), st: ReturnType<typeof import('../session/deep').load>, notes: string[]): void {
-    this.cancelReport()
-    this.basin!.invalidate()
     let d = st.delineation
     const point = s.savedLookupPoint(d, sf.comid, (a) => a.anchorKind === 'hrSurrogate')
     let anchor: Record<string, any> | null = d.siteAnchor ?? null
@@ -619,19 +691,23 @@ export class Tool {
     const cid = sf.comid(anchor)
     if (cid !== null && anchor && Object.keys(d).length) d = this.attachAnchor(d, anchor, cid)
     const raw = st.assessment
-    this.loaded = null
-    this.selectedRef = null
-    this.covering = []
-    if (Object.keys(raw).length) {
-      this.loaded = raw
-      this.selectedRef = s.sessionRef(st, raw)
-    }
-    if (Object.keys(d).length) this.basin!.restore(d)
-    this.identify!.restore(point, anchor, point ? [point[0], point[1]] : null, (c) => this.findReach(c))
-    ws.restore(st.scenarios)
-    this.guard.markSaved()
-    if (point && cid === null) this.identify!.resnap(point[0], point[1])
-    this.setStep(this.loaded ? 'measure' : 'basin')
+    this.putOnPage(() => {
+      this.cancelReport()
+      this.basin!.invalidate()
+      this.loaded = null
+      this.selectedRef = null
+      this.covering = []
+      if (Object.keys(raw).length) {
+        this.loaded = raw
+        this.selectedRef = s.sessionRef(st, raw)
+      }
+      if (Object.keys(d).length) this.restoreSite(d)
+      this.identify!.restore(point, anchor, point ? [point[0], point[1]] : null, (c) => this.findReach(c))
+      ws.restore(st.scenarios)
+      this.guard.markSaved()
+      if (point && cid === null) this.identify!.resnap(point[0], point[1])
+      this.setStep(this.loaded ? 'measure' : 'basin')
+    })
     // the assessments covering the site, for the Basin pane and Change (the saved one stays chosen). With
     // something to say about the file, they are asked for once that dialog is closed, so that a Draft's
     // notice never takes its place

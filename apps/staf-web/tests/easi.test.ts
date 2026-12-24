@@ -1,7 +1,8 @@
 // EASI's Assessment step against EASI's own code (easi_ref.json, make_easi_fixtures.py): the evaluator on
 // random inputs for every method and variant, the criteria and equations, the cross-section math, the
 // prefetch from the bundle, and the whole report of five screenings with overrides and observations,
-// over the local layout (skipped where it is not).
+// over the local layout. Where that is not, the method is read from the library's own files in this
+// repository (tests/easiMethod.ts) and only the prefetch from the bundle is skipped.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DataSource } from '../src/data/source'
 import { Dataset } from '../src/engine/dataset'
@@ -17,16 +18,21 @@ import { loadMethod, metricsById } from '../src/tools/easi/method'
 import { ctxFromInputs, type EasiAssessData, prefetch } from '../src/tools/easi/prefetch'
 import { figure } from '../src/tools/easi/xsplot'
 import ref from './fixtures/easi_ref.json'
+import { haveMethod, loadLibraryMethod } from './easiMethod'
 import { BASE, have, localFetch } from './local'
 
 const R = ref as any
 const REACH_FT = 1000.0
 
-describe.skipIf(!have)('EASI against its Python', () => {
+describe.skipIf(!have && !haveMethod)('EASI against its Python', () => {
   const src = new DataSource(BASE)
   beforeAll(async () => {
-    vi.stubGlobal('fetch', localFetch)
-    await loadMethod(src)
+    if (have) {
+      vi.stubGlobal('fetch', localFetch)
+      await loadMethod(src)
+    } else {
+      await loadLibraryMethod()
+    }
     await nars9Index()
   }, 120_000)
   afterAll(() => vi.unstubAllGlobals())
@@ -108,7 +114,7 @@ describe.skipIf(!have)('EASI against its Python', () => {
     }
   })
 
-  it('prefetches from the bundle as the Python reads it', { timeout: 300_000 }, async () => {
+  it.skipIf(!have)('prefetches from the bundle as the Python reads it', { timeout: 300_000 }, async () => {
     const d: EasiAssessData = {
       src, hr: new Dataset(src, 'bundle/'), hrNet: new Network(src, 'bundle/'), values: new ValueTables(src),
       v2: new Dataset(src, 'bundle/v2/'), points: new PointTables(src),

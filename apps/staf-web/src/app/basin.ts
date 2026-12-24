@@ -320,16 +320,33 @@ export class Basin {
   /** Open (each app.py _load_session): a saved delineation as if this pick had just delineated it, drawn
    * and framed (``center``: where the map goes when there is nothing to frame); SFARI and DEEP restore
    * the engine's state from the saved record. */
-  restore(d: Result, center: [number, number] | null = null): boolean {
+  restore(d: Result, center: [number, number] | null = null, quiet = false): boolean {
     this.invalidate()
     if (this.host.key !== 'easi') {
       const se = d.siteEngine
       this.engineState = se && (se.status ?? 'ok') === 'ok' ? { status: 'ok', record: se, reason: null }
         : se ? { ...se } : { status: 'idle' }
     }
-    if (!this.draw(d, center)) return false
+    if (!this.draw(d, center, quiet)) return false
     this.delin = d
     return true
+  }
+
+  /** Whether a saved delineation's watershed and reach can be drawn at all: their layers made once, off
+   * the map. Open asks before it changes the page, so a file whose site the map cannot draw changes
+   * nothing. */
+  drawable(res: Result): boolean {
+    try {
+      if (res.watershed_geojson) L.geoJSON(displaySimplify(res.watershed_geojson) as GeoJSON.FeatureCollection)
+      if (res.reach_geojson) L.geoJSON(res.reach_geojson as GeoJSON.FeatureCollection)
+      // the map is then framed on them, or set on the site's point: neither works on what is no number
+      const bounds = geojsonBounds(res.watershed_geojson, res.reach_geojson)
+      if (bounds) return bounds.flat().every(Number.isFinite)
+      const d = res.delineation ?? {}
+      return d.snapped_lat == null || [d.snapped_lat, d.snapped_lon].every((v) => Number.isFinite(Number(v)))
+    } catch {
+      return false
+    }
   }
 
   // ---------------------------------------------------------------- the map
@@ -342,7 +359,7 @@ export class Basin {
   }
 
   /** _draw_delineation: the watershed and the reach, the point on top, the map framed. */
-  private draw(res: Result, center: [number, number] | null = null): boolean {
+  private draw(res: Result, center: [number, number] | null = null, quiet = false): boolean {
     const map = this.host.map
     try {
       this.removeLayers()
@@ -361,7 +378,9 @@ export class Basin {
       else if (center) map.setView(center, map.getZoom(), { animate: false })
       else if (d.snapped_lat != null) map.setView([d.snapped_lat, d.snapped_lon], map.getZoom(), { animate: false })
     } catch (err) {
-      notify(`Could not draw the basin on the map: ${err instanceof Error ? err.message : err}`, { type: 'error', seconds: 8 })
+      // (``quiet``: Open says it itself, in its own words)
+      if (quiet) console.warn('the saved site could not be drawn on the map', err)
+      else notify(`Could not draw the basin on the map: ${err instanceof Error ? err.message : err}`, { type: 'error', seconds: 8 })
       return false
     }
     return true

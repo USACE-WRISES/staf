@@ -4,7 +4,7 @@
 // observations and the scenarios re-score it instantly (scored()). The page scripts worksheet.js and
 // report-edit.js (the Shiny app's own) post every edit as an input; each output is drawn again when
 // what Shiny would re-render it on changes.
-import { type Child, h, outputHtml, TagList } from '../../app/htm'
+import { type Child, h, outputHtml, type Tag, TagList } from '../../app/htm'
 import { notify, removeNotification } from '../../app/notify'
 import { timed, timedSync } from '../../app/perf'
 import { pyFixed } from '../../app/pyfmt'
@@ -37,7 +37,7 @@ import { scoringMethod } from './identity'
 import { buildCsv, buildGeojson } from './exports'
 import { displaySimplify } from '../../engine/simplify'
 import { svg } from '../../shared/reportmap'
-import { pyCopy, pySet } from '../../app/pyjson'
+import { asRead, pyCopy, pySet } from '../../app/pyjson'
 import { fromBase64 } from '../../files/bytes'
 import { pageFile, registerDownload } from '../../files/download'
 import { scenarioSuffix, XLSX_MEDIA_TYPE } from '../../shared/downloads'
@@ -63,7 +63,8 @@ export interface EasiHost {
 const ADD_HINT = 'A copy brings its rating changes, cross-section and observations. Blank starts from the screening as computed.'
 const XS_METRIC_IDS = new Set([ENTRENCHMENT_ID, FLOODPLAIN_ENGAGEMENT_ID, CHANNEL_EVOL_ID])
 const strip = (s: string) => s.replace(/^\s+|\s+$/g, '')
-const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x ?? null))
+// (a copy of what a scenario holds stays known as data a file may have brought: pyjson.ts asRead)
+const copy = <T>(x: T): T => asRead(JSON.parse(JSON.stringify(x ?? null)))
 const round2 = (x: number) => Number(pyFixed(x, 2))
 const BOXES = ['xs_bankfull', 'xs_lowbank']
 type Obj = Record<string, any>
@@ -105,8 +106,24 @@ export function screened(delin: Record<string, any>, huc12: string | null, repor
   return merged
 }
 
+/** Whether an opened screening can be shown: everything the worksheet would draw and write for it, in
+ * every scenario, is made once on a worksheet that is never on the page. Throws what the first of them
+ * throws, and Open then refuses the file before it has changed anything (app/tool.ts openEasi): a
+ * screening that cannot be shown is refused as one that cannot be scored is. */
+export function drawCheck(base: Record<string, any> | null, notes: Record<string, string>, scenarios: Record<string, any> | null,
+  under: { standing: string, method: Record<string, any> } | null = null): void {
+  if (!base) return
+  const ws = new EasiWorksheet({ data: null as unknown as EasiAssessData, step: () => 'assess', delin: () => null, setStep: () => {} }, true)
+  ws.restore(base, notes, scenarios, under)
+  ws.drawAll()
+}
+
 export class EasiWorksheet {
   base: Record<string, any> | null = null
+  /** what an opened file says of the method its screening ran under, when that is not this EASI's
+   * (session/easiOpened.ts: another method, none named, or another package): Save writes it back and
+   * the report names it. Null for a screening run here and for a file screened under this method. */
+  private screenedUnder: { standing: string, method: Obj } | null = null
   currentFn = 0
   private status: 'initial' | 'running' | 'error' | 'success' = 'initial'
   /** the pick the last run was launched for (_analysis_runs["assess"]); a new pick bumps pickGen */
@@ -147,7 +164,10 @@ export class EasiWorksheet {
   /** the open report's cross-section drawn again (reportXsDraw): the latest redraw wins */
   private reportXsGen = 0
 
-  constructor(private host: EasiHost) {
+  /** ``offPage``: a worksheet that is never on the page (drawCheck): it registers no download, listens
+   * to nothing and reads no element. */
+  constructor(private host: EasiHost, private readonly offPage = false) {
+    if (offPage) return
     // the report's downloads (each named for the scenario shown)
     const suffix = () => scenarioSuffix(this.scenarios)
     registerDownload('easi-dl_csv', { filename: () => `easi-report${suffix()}.csv`, mime: 'text/csv', build: () => {
@@ -207,7 +227,7 @@ export class EasiWorksheet {
   }
 
   private el(id: string): HTMLElement | null {
-    return document.getElementById(`easi-${id}`)
+    return this.offPage ? null : document.getElementById(`easi-${id}`)
   }
 
   private shown(): boolean {
@@ -225,6 +245,10 @@ export class EasiWorksheet {
     this.launched = null
     this.stage = ''
     this.base = null
+    this.screenedUnder = null
+    // (what the last screening found of the grid's coverage is that screening's: an opened file's card
+    // never says it of another site)
+    this.xsUnpublished = false
     this.clearEdits()
     this.currentFn = 0
     this.scenarios = new ScenarioSet()
@@ -361,6 +385,7 @@ export class EasiWorksheet {
       d.ctx_inputs.siteAnchor.metricAnchors = res.metricAnchors
     }
     this.base = screened(d, res.huc12 ?? null, res.report)
+    this.screenedUnder = null                    // screened here, under this EASI's method
     this.clearEdits()
     this.xsUnpublished = !!res.xsUnpublished
     // the cross-section card's plotting library, read now so the card draws at once when shown
@@ -379,7 +404,8 @@ export class EasiWorksheet {
 
   private stopPoll(): void {
     this.stopPollOnly()
-    removeNotification('stage')
+    // (the notice is the page's, and the delineation's too: a worksheet that is off the page leaves it)
+    if (!this.offPage) removeNotification('stage')
   }
 
   // ---------------------------------------------------------------- scoring state
@@ -415,6 +441,9 @@ export class EasiWorksheet {
     report.crossSection = this.xsRender() || sc.crossSection
     const out = pyCopy(this.base)
     out.report = report
+    // a screening an opened file did not run under this EASI's method: the report says whose method
+    // gave the ratings and whose the index (identity.ts scoringMethodLine)
+    if (this.screenedUnder) out.screenedUnder = this.screenedUnder
     return out
   }
 
@@ -1177,9 +1206,12 @@ export class EasiWorksheet {
     return scenariosBlock(this.scenarios, this.captureState())
   }
 
-  /** Save (save_session): the file's text for this delineation. */
+  /** Save (save_session): the file's text for this delineation. The method written is the one the
+   * screening ran under: this EASI's, or what an opened file said when that is not this EASI's (a file
+   * is never marked with a method its screening did not run under). */
   saveText(delin: Record<string, any> | null): string {
-    return easiSession.dump(delin, this.base, { ...this.notes }, scoringMethod(), this.sessionScenarios())
+    const method = this.base && this.screenedUnder ? this.screenedUnder.method : scoringMethod()
+    return easiSession.dump(delin, this.base, { ...this.notes }, method, this.sessionScenarios())
   }
 
   /** _work_fp: the site, whether it was screened, the notes and every scenario's ratings (null: nothing
@@ -1195,10 +1227,13 @@ export class EasiWorksheet {
   }
 
   /** Open (_load_session's part): the file's screening as it was saved (scored from the stored report,
-   * no network call), its notes and every scenario's ratings, the saved one shown. */
-  restore(base: Record<string, any> | null, notes: Record<string, string>, scenarios: Record<string, any> | null): void {
+   * no network call), its notes and every scenario's ratings, the saved one shown. ``under`` is what
+   * the file says of its screening's method when that is not this EASI's (session/easiOpened.ts). */
+  restore(base: Record<string, any> | null, notes: Record<string, string>, scenarios: Record<string, any> | null,
+    under: { standing: string, method: Obj } | null = null): void {
     this.reset()
     this.base = base
+    this.screenedUnder = base ? under : null
     this.status = base ? 'success' : 'initial'
     // _analysis_runs: a restored screening is this pick's; a site saved before it ran screens on the step
     this.launched = base ? this.pickGen : null
@@ -1209,7 +1244,44 @@ export class EasiWorksheet {
     this.xsHeights = null
     this.applyState(sset.current.state)
     this.currentFn = 0
-    if (base) void plotly().catch(() => {})
+    if (base && !this.offPage) void plotly().catch(() => {})
+  }
+
+  /** Everything the worksheet draws and writes for the screening it holds, made once and thrown away:
+   * each scenario's function cards, list, rail and scenario bar, its report's dialog as requestReport
+   * shows it (with no image and no map), the Get Forms list and the report's CSV and GeoJSON; then the
+   * Compare dialog, and the plot of every section that has its profile (the card draws the shown one,
+   * and the others when the reader steps to them). Throws what the first of them throws (drawCheck).
+   * Not made: the report's PDF, the desktop metrics PDF and the workbook, which are made when they are
+   * asked for. */
+  drawAll(): void {
+    if (!this.base) return
+    const shown = this.scenarios.active
+    for (const sc of this.scenarios.items) {
+      this.scenarios.select(sc.id)
+      this.applyState(this.scenarios.current.state)
+      functions().forEach((_, i) => {
+        this.currentFn = i
+        outputHtml(this.panel())
+        outputHtml(this.criteriaOut())
+        outputHtml(this.bodyOut())
+      })
+      outputHtml(this.nav())
+      outputHtml(this.rail())
+      outputHtml(this.scenarioBarOut())
+      const res = this.exportResult()
+      if (!res) continue
+      outputHtml(this.reportDialog(res, null, ''))
+      outputHtml(formsModal(res, {}, false))
+      buildCsv(res)
+      buildGeojson(res)
+    }
+    outputHtml(compareDialog(this.comparison()))
+    const sections = this.xsCands()
+    if (Array.isArray(sections)) for (const block of sections) if (hasProfile(block)) sourceFigure(block, null)
+    this.scenarios.select(shown)
+    this.applyState(this.scenarios.current.state)
+    this.currentFn = 0
   }
 
   /** _cancel_report: a report still being prepared will not open. */
@@ -1263,6 +1335,17 @@ export class EasiWorksheet {
     return [cur.name, cur.description || '']
   }
 
+  /** The report's dialog for a result, with the cross-section's image and the basin map when there are
+   * any: requestReport shows it, and drawAll makes it once to see that it can be made. */
+  private reportDialog(res: Record<string, any>, png: string | null, map: string): Tag {
+    const summary = h.div(h.div('Assessment summary', { class: 'easi-section-title' }), summaryBlock(summaryRows(res), this.reportScenario()),
+      { class: 'staf-report-summary' })
+    const title = new TagList(this.reportTitle(), h.span('Close to review the Assessment', { class: 'easi-modal-hint' }),
+      actionButton('easi-close_modal_x', '✕', 'easi-modal-x'))
+    return modal(reportBody(res, this.notes, summary, (rep) => xsReadonly(rep, png, this.reportPull()), map),
+      { title, footer: reportFooter(), size: 'xl', easyClose: true })
+  }
+
   /** _show_report_modal: the read-only report of the scenario shown (report-ready.js hears it start and open). */
   requestReport(): void {
     const res = this.exportResult()
@@ -1282,12 +1365,7 @@ export class EasiWorksheet {
     void Promise.all([image, minimap]).then(([png, map]) => {
       if (id !== this.reportCounter || this.base !== base) return
       this.pendingReport = null
-      const summary = h.div(h.div('Assessment summary', { class: 'easi-section-title' }), summaryBlock(summaryRows(res), this.reportScenario()),
-        { class: 'staf-report-summary' })
-      const title = new TagList(this.reportTitle(), h.span('Close to review the Assessment', { class: 'easi-modal-hint' }),
-        actionButton('easi-close_modal_x', '✕', 'easi-modal-x'))
-      showModal(modal(reportBody(res, this.notes, summary, (rep) => xsReadonly(rep, png, this.reportPull()), map),
-        { title, footer: reportFooter(), size: 'xl', easyClose: true }))
+      showModal(this.reportDialog(res, png, map))
       // a pull that ended while the report was being prepared: its image now
       if (!png && hasProfile(this.xsShown())) void this.reportXsDraw()
       shim.send('staf-report-state', { requestId: id, busy: false, opened: true, ns: 'easi' })

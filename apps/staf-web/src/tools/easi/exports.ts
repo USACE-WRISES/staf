@@ -5,7 +5,7 @@
 import { pyFixed } from '../../app/pyfmt'
 import { isMarkedFloat, markFloat, pyDumps } from '../../app/pyjson'
 import { csvText, type Cell, PyNum } from '../../files/csv'
-import { scoringMethod, scoringMethodText } from './identity'
+import { scoringMethod, scoringMethodLine } from './identity'
 
 type Obj = Record<string, any>
 const DISCIPLINE_ORDER = ['Hydrology', 'Hydraulics', 'Geomorphology', 'Physicochemistry', 'Biology']
@@ -62,7 +62,7 @@ export function summaryPairs(result: Obj): [string, Cell][] {
     ...(pre ? [['Precomputed national dataset', `vintage ${pre.vintage || 'staging'}, tier ${pre.tier || 1}`] as [string, Cell]] : []),
     ...([['alternative_id', 'National scoring alternative'], ['build_id', 'National dataset build'], ['method_version', 'National execution method']]
       .filter(([key]) => (pre ?? {})[key]).map(([key, label]) => [label, cell(pre, key)] as [string, Cell])),
-    ['Scoring method', scoringMethodText()],
+    ['Scoring method', scoringMethodLine(result)],
     ...(method.acquisition_digest ? [['Evidence acquisition code', method.acquisition_digest] as [string, Cell]] : []),
     ['Ecosystem Condition Index', shown(rep, 'ecosystemConditionIndex')],
     ['Physical sub-index', shown(sub, 'physical')],
@@ -196,6 +196,10 @@ export function buildGeojson(result: Obj): string {
   if (anchor.anchorKind === 'hrSurrogate') summary.site_anchor = anchor
   const method = scoringMethod(result)
   if (Object.keys(method).length) summary.scoring_method = method
+  // the screening ratings of a file that did not run under this EASI's method are as the file has them,
+  // with the score each gives: scoring_method gave the index, its sub-indices and any rating worked out
+  // from an observation
+  if (result.screenedUnder) summary.ratings_method = result.screenedUnder.method
   if (rep.precomputed) {
     const nd: Obj = {}
     for (const key of ['alternative_id', 'build_id', 'method_version', 'criteria_set', 'vintage', 'tier']) {

@@ -31,7 +31,9 @@ function legacy(d: Obj): Obj {
 
 /** _without_function_na: function-level N/A was removed (only metrics can be N/A). */
 function withoutFunctionNa(block: Obj | null): Obj | null {
-  for (const item of (block ?? {}).items ?? []) {
+  // (a list that is no list is the scenario reader's to leave out: it holds nothing to change here)
+  const items: unknown[] = isObj(block) && Array.isArray(block.items) ? block.items : []
+  for (const item of items) {
     const state = isObj(item) ? item.state : null
     const scores = isObj(state) ? state.function_scores : null
     if (isObj(scores)) for (const rec of Object.values(scores)) if (isObj(rec)) delete rec.na

@@ -308,6 +308,29 @@ export function rescore(base: Obj, overridesIn: Obj | null): Obj {
   return result
 }
 
+/** The index and the function score a rating gives a metric, as buildRow and rescore work them out
+ * (null for a rating that is none, or a metric the method does not have). What Open holds a saved row's
+ * own numbers against (session/easiOpened.ts). */
+export function ratingScore(mid: string, rating: string): { index: number, functionScore: number } | null {
+  const meta = metricsById()[mid]
+  if (!meta || !VALID.has(rating)) return null
+  const idx = ratingToIndex(rating, meta.indexMidpoints)
+  return { index: pyRound(idx, 3), functionScore: functionScore(idx) }
+}
+
+/** What the method alone says of a metric in a screening's row, whatever the site: its names, its
+ * discipline, its method's title, the function it is filed under and its scale, as buildRow writes them.
+ * What Open holds a saved row's own words against (session/easiOpened.ts); null for a metric the method
+ * does not have. (A row's criteria are not among them: their text names the site's reference region,
+ * which the page knows only once a screening has read the regions.) */
+export function methodRow(mid: string): Obj | null {
+  const meta = metricsById()[mid]
+  if (!meta) return null
+  const info: Obj = metricRegistry()[mid] || {}
+  return { name: meta.name, discipline: meta.discipline, methodTitle: methodFor(mid).title, functionId: meta.functionId, functionName: meta.functionName,
+    scale: info.scale ?? null }
+}
+
 /** apply_observed_evidence: complete user observations replace the bank and channel proxies. */
 export function applyObservedEvidence(report: Obj, evidence: Obj | null): Obj {
   const supplied = { ...(evidence || {}) }

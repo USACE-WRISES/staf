@@ -19,13 +19,15 @@ import { pdfFlowable } from '../../shared/reportmapPdf'
 import { entriesFromResult } from './calculator'
 import { orderedRows } from './exports'
 import { desktopMetricRows } from './forms'
-import { scoringMethodText } from './identity'
+import { scoringMethodLine, scoringMethodText } from './identity'
 import { BORROWED_MARK, borrowedNote, isBorrowed, markerNote, routedNotice } from './notices'
 import { siteIdentity } from './report'
 
 type Obj = Record<string, any>
 const RATING_COLOR: Record<string, string> = { Good: '#c8d9f2', Fair: '#f5e7a6', Poor: '#f5b5b5' }
-const esc = (s: string) => xmlEscape(s)
+// (a paragraph's text is markup, a link among it: what a screening holds, which can come from an opened
+// file, is written as text. A text with none of & < > is written as it was.)
+const esc = (s: unknown) => xmlEscape(typeof s === 'string' ? s : s === null || s === undefined ? '' : String(s))
 
 /** str() of a value (a float's repr where the screening holds a float) */
 function pyText(v: unknown, container?: Obj, key?: string | number): string {
@@ -83,7 +85,7 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
   const rep: Obj = result.report
   const styles = getSampleStyleSheet()
   const story: Flowable[] = []
-  story.push(new Paragraph(`EASI Report: ${'gnis_name' in d ? pyText(d.gnis_name) : ''}`, styles.Title))
+  story.push(new Paragraph(`EASI Report: ${'gnis_name' in d ? esc(pyText(d.gnis_name)) : ''}`, styles.Title))
   if (scenario) {
     const [name, description] = scenario
     story.push(new Paragraph(`<b>Scenario:</b> ${esc(name)}`, styles.Normal))
@@ -92,14 +94,15 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
   const lat = d.snapped_lat
   const lon = d.snapped_lon
   const pt = lat !== null && lat !== undefined && lon !== null && lon !== undefined ? `${pyFixed(lat, 4)}, ${pyFixed(lon, 4)}` : '—'
-  const reachFt = typeof d.reach_length_ft === 'number' ? pyFloat(d.reach_length_ft) : pyText(d.reach_length_ft)
+  const reachFt = typeof d.reach_length_ft === 'number' ? pyFloat(d.reach_length_ft) : esc(pyText(d.reach_length_ft))
   story.push(new Paragraph(`Analysis point ${pt} · Reach ${reachFt} ft upstream`, styles.Normal))
-  const methodLine = scoringMethodText()
+  // (what an opened file says of its screening's method is the file's text, so it is escaped)
+  const methodLine = result.screenedUnder ? esc(scoringMethodLine(result)) : scoringMethodText()
   if (methodLine) story.push(new Paragraph(`Scoring method: ${methodLine}`, styles.Normal))
   story.push(new Spacer(1, 8))
   const anchor: Obj = result.siteAnchor || {}
   const w = routedNotice(anchor, d)
-  if (w && d.watershed_source !== 'site-engine') story.push(new Paragraph('<b>Note.</b> ' + w.lines.join(' '), styles.Normal), new Spacer(1, 6))
+  if (w && d.watershed_source !== 'site-engine') story.push(new Paragraph('<b>Note.</b> ' + esc(w.lines.join(' ')), styles.Normal), new Spacer(1, 6))
   if (rep.provisionalCoverage) {
     story.push(new Paragraph('<b>Provisional (limited coverage).</b> One or more included coverage '
       + 'measures are below 70%. Missing domains are shown as a gray dash, not zero.', styles.Normal), new Spacer(1, 6))
@@ -116,14 +119,14 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
       `unavailable ${g('unavailable')}`].join(' · '), styles.Normal), new Spacer(1, 4))
   }
   for (const item of rep.correlationNotes || []) {
-    story.push(new Paragraph(`<b>Shared evidence:</b> ${item.text ?? ''}`, styles.Normal), new Spacer(1, 3))
+    story.push(new Paragraph(`<b>Shared evidence:</b> ${esc(item.text ?? '')}`, styles.Normal), new Spacer(1, 3))
   }
   const basinRows: [unknown, unknown, Obj | undefined, number | undefined][] = [['COMID', d.comid, d, undefined], ['HUC12', d.huc12 || '—', undefined, undefined],
     ...((rep.basin || {}).rows || []).map((r: unknown[]) => [r[0], r[1], r, 1] as [unknown, unknown, Obj, number])]
   if (basinRows.length) {
     story.push(new Paragraph('Basin characteristics', styles.Heading4))
-    story.push(new Table(basinRows.map(([lbl, val, c, k]) => [new Paragraph(`<b>${lbl}</b>`, styles.BodyText),
-      new Paragraph(c && k === undefined ? pyText(val, c, 'comid') : c ? pyText(val, c, k) : pyText(val), styles.BodyText)]), {
+    story.push(new Table(basinRows.map(([lbl, val, c, k]) => [new Paragraph(`<b>${esc(lbl)}</b>`, styles.BodyText),
+      new Paragraph(esc(c && k === undefined ? pyText(val, c, 'comid') : c ? pyText(val, c, k) : pyText(val)), styles.BodyText)]), {
       colWidths: [2.4 * inch, 4.0 * inch], style: [['FONTSIZE', [0, 0], [-1, -1], 8.5], ['VALIGN', [0, 0], [-1, -1], 'TOP'],
         ['GRID', [0, 0], [-1, -1], 0.25, HexColor('#e5e8ee')], ['ROWBACKGROUNDS', [0, 0], [-1, -1], [white, HexColor('#fafbfd')]]],
     }), new Spacer(1, 8))
@@ -150,13 +153,14 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
     const bhrTxt = fmtBhr(bhr, geom.low_bank_capped && !edited, true)
     const bka = geom.bankfull_area_m2
     let summary = bka !== null && bka !== undefined
-      ? `Bieger region: ${geom.division || 'National curve'} &middot; Bieger XS area: ${pyFixed(bka, 1)} m² &middot; ` : ''
+      ? `Bieger region: ${esc(geom.division || 'National curve')} &middot; Bieger XS area: ${pyFixed(bka, 1)} m² &middot; ` : ''
     summary += `Bankfull width: ${wd(geom.bankfull_width_m)} &middot; Floodprone width: ${wd(geom.flood_prone_width_m)} &middot; `
-      + `Section ER: ${er !== null && er !== undefined ? (typeof er === 'number' ? pyFloat(er) : String(er)) : 'n/a'} &middot; Section BHR: ${bhrTxt} &middot; `
+      + `Section ER: ${er !== null && er !== undefined ? (typeof er === 'number' ? pyFloat(er) : esc(er)) : 'n/a'} &middot; Section BHR: ${bhrTxt} &middot; `
       + `Bankfull height: ${hgt(geom.bankfull_stage)} &middot; Low bank height: ${hgt(geom.floodplain_stage)}`
     story.push(new Paragraph(summary, styles.Normal))
+    // (the sentence names the section shown by its label, which is the file's own text)
     const sentence = xsReachSentence(xs)
-    if (sentence) story.push(new Paragraph(sentence, styles.Normal))
+    if (sentence) story.push(new Paragraph(esc(sentence), styles.Normal))
     story.push(new Spacer(1, 8))
   }
 
@@ -169,8 +173,8 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
   metricRows.forEach((r, k) => {
     const i = k + 1
     const mark = isBorrowed(r) ? BORROWED_MARK : ''
-    const row: CellValue[] = [new Paragraph(r.functionName, styles.BodyText), new Paragraph(r.name + mark, styles.BodyText),
-      new Paragraph(r.valueText, styles.BodyText), r.rating || '—', r.index === null || r.index === undefined ? '' : pyFixed(r.index, 2),
+    const row: CellValue[] = [new Paragraph(esc(r.functionName), styles.BodyText), new Paragraph(esc(r.name) + mark, styles.BodyText),
+      new Paragraph(esc(r.valueText), styles.BodyText), r.rating || '—', r.index === null || r.index === undefined ? '' : pyFixed(r.index, 2),
       r.functionScore === null || r.functionScore === undefined ? '' : pyText(r.functionScore, r, 'functionScore'), r.confidence || '']
     if (hasNotes) row.push(new Paragraph(esc(r.userNote ?? ''), styles.BodyText))
     data.push(row)
@@ -185,7 +189,7 @@ export async function buildPdf(result: Obj, scenario: [string, string] | null, o
   const markerText = markerNote(anchor)
   const hasBorrowed = metricRows.some((r) => isBorrowed(r))
   const sourceStyle = new ParagraphStyle('SourceNote', { parent: styles.BodyText, fontSize: 8, leading: 10, textColor: HexColor('#556070') })
-  if (markerText && hasBorrowed) story.push(new Spacer(1, 4), new Paragraph(`${BORROWED_MARK} ${markerText}`, sourceStyle))
+  if (markerText && hasBorrowed) story.push(new Spacer(1, 4), new Paragraph(`${BORROWED_MARK} ${esc(markerText)}`, sourceStyle))
   const sourceDetails: string[] = []
   if (w && d.watershed_source === 'site-engine') sourceDetails.push(...w.lines)
   if (hasBorrowed) sourceDetails.push(borrowedNote(anchor))

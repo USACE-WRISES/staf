@@ -8,9 +8,12 @@
 //
 // Open restores the screening as it was saved, with no network call: each scenario rescores from the
 // stored report, as a scenario switch does.
-import { scoredFor } from '../tools/easi/state'
-import { scoringMethodText } from '../tools/easi/identity'
-import { normalized } from '../tools/easi/state'
+import { BANK_EROSION_ID, CHANNEL_EVOL_ID, ENTRENCHMENT_ID, FLOODPLAIN_ENGAGEMENT_ID, unavailable } from '../tools/easi/adapters'
+import { buildRow, methodRow, ratingScore } from '../tools/easi/assess'
+import { scoringMethod, scoringMethodText } from '../tools/easi/identity'
+import { metricRegistry, metricsById } from '../tools/easi/method'
+import { normalized, scoredFor, xsCandidate } from '../tools/easi/state'
+import type { EasiScoring } from './easiOpened'
 import { AssessmentFileError, dump as dumpFile, parse } from './file'
 
 type Obj = Record<string, any>
@@ -75,6 +78,24 @@ export function methodChanged(saved: Obj | null, current: Obj | null): string | 
   const now = (current ?? {}).method_version
   if (!old || !now || old === now) return null
   return `This screening ran under ${scoringMethodText(saved)}. This EASI scores with ${scoringMethodText(current)}: screen the site again for current results.`
+}
+
+/** What Open's checks ask of this EASI's scoring (session/easiOpened.ts). The method must be loaded. */
+export function easiScoring(): EasiScoring {
+  return {
+    current: scoringMethod(), methodText: scoringMethodText, scoredFor, ratingScore, methodRow,
+    metrics: Object.values(metricsById()).map((m: Obj) => ({ metricId: String(m.metricId), name: String(m.name ?? ''),
+      functionId: String(m.functionId), functionName: String(m.functionName ?? '') })),
+    // the row of a metric with nothing to rate it from, as a screening writes one (assess.ts buildRow)
+    blankRow: (mid) => {
+      const info: Obj = metricRegistry()[mid] ?? {}
+      return buildRow(mid, metricsById()[mid], info, unavailable(mid, 'not in the saved screening', info.confidence ?? 'L'), new Set([mid]), {})
+    },
+    // the metrics the cross-section card rates (assess.ts rateMetricsFromStages)
+    xsMetrics: [ENTRENCHMENT_ID, FLOODPLAIN_ENGAGEMENT_ID, BANK_EROSION_ID, CHANNEL_EVOL_ID],
+    // the section a scenario's cross-section record would have come from
+    hasSection: (report, sel) => xsCandidate(report, sel) !== null,
+  }
 }
 
 /** fingerprint_state: a scenario's ratings for the unsaved-work check, without the height boxes' values. */
