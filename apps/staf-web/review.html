@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--review:policy-->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>SFARI assessment review</title>
+  </head>
+  <body>
+    <a class="rv-skip" href="#rv-main">Skip to the review</a>
+    <div class="rv-top">
+      <span class="rv-brand">SFARI assessment review</span>
+      <span class="rv-mode">Read only</span>
+    </div>
+    <section class="rv-open" aria-label="Open a file">
+      <label for="rv-file">Open a saved SFARI assessment file</label>
+      <input id="rv-file" type="file" accept=".json,application/json" />
+      <p id="rv-opened" class="rv-opened">No file is open.</p>
+      <p class="rv-sub">The file is read on this computer. Nothing is sent, saved or changed. A file can also be dropped on the page.</p>
+    </section>
+    <div id="rv-alert" class="rv-alert" role="alert" hidden></div>
+    <div id="rv-status" class="rv-hidden" aria-live="polite"></div>
+    <main id="rv-main" tabindex="-1"></main>
+    <!--review:build-->
+    <script type="module" src="/src/review/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "format": "staf-assessment",
+  "formatVersion": 1,
+  "tool": "SFARI",
+  "savedAt": "2026-11-18T15:42:07Z",
+  "delineation": {"delineation":{"gnis_name":"SFARI document example","reach_length_ft":1000.0}},
+  "toolData": {"evidence":{},"cross_section":null},
+  "scenarios": {"version":1,"active":"existing","next":2,"items":[{"id":"existing","name":"Existing Conditions","description":"The worked example of the SFARI document.","state":{"metric_scores":{},"function_scores":{"catchment-hydrology":{"score":8},"surface-water-storage":{"score":15},"reach-inflow":{"score":7},"streamflow-regime":{"score":12},"low-flow-baseflow-dynamics":{"score":4},"high-flow-dynamics":{"score":11},"floodplain-connectivity":{"score":9},"hyporheic-connectivity":{"score":13},"channel-evolution":{"score":5},"channel-floodplain-dynamics":{"score":10},"sediment-continuity":{"score":6},"bed-composition-bedform-dynamics":{"score":5},"light-thermal-regime":{"score":12},"carbon-processing":{"score":13},"nutrient-cycling":{"score":13},"water-soil-quality":{"score":10},"habitat-provision":{"score":2},"population-support":{"score":3},"community-dynamics":{"score":4},"watershed-connectivity":{"score":1}}}}]}
+}
