@@ -154,7 +154,7 @@ export function buildFieldFormsPdf(la: Bundle | null, ref: string, measured: Rec
   const version = (raw.library || {}).version
   const about = [esc(name)]
   if (ref) about.push(esc(ref))
-  else if (version !== null && version !== undefined) about.push(`version ${pyStrOf(raw.library, 'version')}`)
+  else if (version !== null && version !== undefined) about.push(`version ${esc(pyStrOf(raw.library, 'version'))}`)
   if (status) about.push(esc(statusLabel(status)))
   const cite = la?.sourceCitation
   const story: Flowable[] = [new Paragraph(esc(TITLE), title), new Paragraph(about.join('  |  '), body)]

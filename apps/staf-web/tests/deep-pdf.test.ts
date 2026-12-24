@@ -36,4 +36,47 @@ describe("DEEP's report and metrics PDFs", () => {
       same(buildMetricsPdf(bundle(), c.ref, c.measured, c.delineation), `${name}.metrics.pdf`)
     })
   }
+
+  it('take no link, and no other markup, from what an opened file holds', async () => {
+    const c = parseJson(readFileSync(join(FIX, `${index.cases[0]}.json`), 'utf8'))
+    const b = parseJson(readFileSync(join(REPO, c.bundle), 'utf8'))
+    // a link written wherever a file holds text the report prints in a paragraph (a paragraph's text is
+    // markup): the assessment's names and statements, the site, each value's source
+    const link = (n: number) => `<a href="https://example.invalid/pdf${n}">Cedar Run</a>`
+    let n = 0
+    b.assessmentName = link(n++)
+    b.referenceMethod = { ...(b.referenceMethod ?? {}), statement: link(n++) }
+    for (const w of b.insufficientReferenceSupport ?? []) Object.assign(w, { metricName: link(n++), statement: link(n++) })
+    for (const fn of b.metricsByFunction) {
+      fn.functionName = link(n++)
+      for (const m of fn.metrics ?? []) {
+        m.metricName = link(n++)
+        if (m.curve) m.curve.layerName = link(n++)
+        for (const k of ['basisLabel', 'basisStatement', 'basisLimit', 'confidenceLabel']) if (k in m) m[k] = link(n++)
+      }
+    }
+    c.delineation.delineation.gnis_name = link(n++)
+    // (a value reaches the report as a number once Open has read the file: here as the text a file can hold)
+    for (const rec of Object.values(c.measured as Record<string, Record<string, unknown>>)) Object.assign(rec, { origin: 'desktop', source: link(n++), value: link(n++) })
+    const report = latin1(await buildPdf(c.delineation, b, c.measured, c.scored, c.region, ['Existing Conditions', link(n++)], { invariant: true, basemapPng: null }))
+    const metrics = latin1(buildMetricsPdf(b, link(n++), c.measured, c.delineation))
+    expect(report).not.toContain('example.invalid/pdf')
+    expect(metrics).not.toContain('example.invalid/pdf')
+    // the photos' captions, in the case that has photos
+    const withPhotos = (index.cases as string[]).find((name) => name === 'photos')
+    expect(withPhotos).toBe('photos')
+    const p = parseJson(readFileSync(join(FIX, 'photos.json'), 'utf8'))
+    const pb = parseJson(readFileSync(join(REPO, p.bundle), 'utf8'))
+    for (const fn of pb.metricsByFunction) {
+      fn.functionName = link(n++)
+      for (const m of fn.metrics ?? []) m.metricName = link(n++)
+    }
+    const gallery = latin1(await buildPdf(p.delineation, pb, p.measured, p.scored, p.region, p.scenario, { invariant: true, basemapPng: null }))
+    expect(gallery).toContain('/DCTDecode')                // the photos are in it
+    expect(gallery).not.toContain('example.invalid/pdf')
+    // a paragraph that is no well-formed markup would stop the build: text that only looks like a tag prints
+    b.assessmentName = 'Reach <2 km & "upper" fork'
+    c.delineation.delineation.gnis_name = '</b> Mink Brook <font'
+    expect((await buildPdf(c.delineation, b, c.measured, c.scored, c.region, null, { invariant: true, basemapPng: null })).length).toBeGreaterThan(1000)
+  })
 })

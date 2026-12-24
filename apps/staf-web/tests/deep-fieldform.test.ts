@@ -32,4 +32,18 @@ describe("DEEP's field worksheet", () => {
       expect(got).toBe(want)
     })
   }
+
+  it('takes no link from the version a file gives its assessment', () => {
+    const c = parseJson(readFileSync(join(FIX, `${index.cases[0]}.json`), 'utf8'))
+    const bundle = parseJson(readFileSync(join(REPO, c.bundle), 'utf8'))
+    // (printed where the worksheet is made without a ref: a paragraph's text is markup)
+    bundle.library = { ...(bundle.library ?? {}), version: '<a href="https://example.invalid/pdf">3</a>' }
+    const got = latin1(buildFieldFormsPdf(bundle, '', c.measured, c.delineation))
+    expect(got.length).toBeGreaterThan(1000)
+    expect(got).not.toContain('example.invalid/pdf')
+    // nor from the ref it is made for
+    const withRef = latin1(buildFieldFormsPdf(bundle, '<a href="https://example.invalid/ref">x@v3</a>', c.measured, c.delineation))
+    expect(withRef.length).toBeGreaterThan(1000)
+    expect(withRef).not.toContain('example.invalid/ref')
+  })
 })

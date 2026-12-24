@@ -38,6 +38,15 @@ function pyTitle(s: string): string {
 /** str() of a number Python holds as a float (a score, an index) */
 const floatText = (v: unknown): string => (typeof v === 'number' ? pyFloat(v) : String(v))
 
+/** Text a file holds, as a paragraph prints it. A paragraph reads its text as markup (a link, a font),
+ * and everything the report prints from an opened file is the file's: the assessment with its names and
+ * statements, the site, each value's source. None of it is markup: the two characters that begin markup,
+ * ``&`` and ``<``, are written as text. (The Python DEEP hands these texts to the paragraph as they are.
+ * A text that is no markup prints the same either way, byte for byte: "Light & thermal regime",
+ * "slope < 4% & DA >=10". ``>`` begins nothing and is left as it is, since written as an entity it would
+ * be drawn as a piece of its own.) */
+const esc = (t: unknown): string => (t === null || t === undefined ? '' : String(t)).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+
 
 export interface DeepPdfOptions {
   invariant?: boolean
@@ -61,8 +70,8 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
   const headBg = HexColor('#eef2f8')
   const dl: Rec = (delin ?? {}).delineation ?? {}
   const story: Flowable[] = [new Paragraph('DEEP Detailed Assessment', styles.Title),
-    new Paragraph((la ? assessmentNameOf(la) : '') || 'Detailed assessment', styles.Heading2),
-    new Paragraph(dl.gnis_name || '(unnamed reach)', styles.Heading3)]
+    new Paragraph(esc((la ? assessmentNameOf(la) : '') || 'Detailed assessment'), styles.Heading2),
+    new Paragraph(esc(dl.gnis_name || '(unnamed reach)'), styles.Heading3)]
   if (scenario) {
     const [name, description] = scenario
     story.push(new Paragraph(`<b>Scenario:</b> ${xmlEscape(name)}`, styles.Normal))
@@ -94,7 +103,7 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
     ['Content digest', digest || '(none)'],
     ['Ecosystem Condition Index', indexClaim(sc)],
     ['STAF function coverage', coverageLabel(la)],
-    ['Flagged transfers', new Paragraph(flaggedSummary(la) || 'none', new ParagraphStyle('hdr', { parent: styles.BodyText, fontSize: 9, leading: 10.5 }))],
+    ['Flagged transfers', new Paragraph(esc(flaggedSummary(la) || 'none'), new ParagraphStyle('hdr', { parent: styles.BodyText, fontSize: 9, leading: 10.5 }))],
   ]
   if (dl.watershed_area_sqkm !== null && dl.watershed_area_sqkm !== undefined) {
     hdr.splice(7, 0, ['HR reach watershed area', `${pyStrOf(dl, 'watershed_area_sqkm')} km2`])
@@ -115,7 +124,7 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
   const limits = frows.filter((r) => r[3]).map((r) => [r[0], r[3]])
   if (limits.length) {
     story.push(new Paragraph('Function limitations', styles.Heading4))
-    for (const [name, limit] of limits) story.push(new Paragraph(`<b>${name}</b>: ${limit}`, small))
+    for (const [name, limit] of limits) story.push(new Paragraph(`<b>${esc(name)}</b>: ${esc(limit)}`, small))
     story.push(new Spacer(1, 6))
   }
   story.push(new Spacer(1, 4), new Paragraph('Outcome sub-indices', styles.Heading3))
@@ -133,13 +142,13 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
   for (const [fn, m, val, idx, meta, rawVal] of all) {
     const mname = m.metricName ?? m.metricId
     if (meta.scored_against && !supportRows.has(m.metricId)) {
-      supportRows.set(m.metricId, [new Paragraph(mname, small), new Paragraph(meta.scored_against, small), new Paragraph(meta.curve_set, small)])
+      supportRows.set(m.metricId, [new Paragraph(esc(mname), small), new Paragraph(esc(meta.scored_against), small), new Paragraph(esc(meta.curve_set), small)])
     }
     const idxTxt = meta.reference_only ? 'ref. only' : idx === null ? '' : pyFixed(idx, 2)
-    mdata.push([new Paragraph(fn.functionName ?? '', small), new Paragraph(mname, small),
-      val === null || val === undefined ? '' : new Paragraph(pyStrOf(rawVal, 'value'), small), idxTxt,
-      new Paragraph(sourceCellText(meta), small), new Paragraph((m.curve ?? {}).layerName ?? '', small)])
-    if (meta.advisory) advisories.push(`<b>${mname}</b>: ${meta.advisory}`)
+    mdata.push([new Paragraph(esc(fn.functionName ?? ''), small), new Paragraph(esc(mname), small),
+      val === null || val === undefined ? '' : new Paragraph(esc(pyStrOf(rawVal, 'value')), small), idxTxt,
+      new Paragraph(esc(sourceCellText(meta)), small), new Paragraph(esc((m.curve ?? {}).layerName ?? ''), small)])
+    if (meta.advisory) advisories.push(`<b>${esc(mname)}</b>: ${esc(meta.advisory)}`)
   }
   const tableStyle = (gridColor: string): Cmd[] => [['FONTSIZE', [0, 0], [-1, -1], 7], ['GRID', [0, 0], [-1, -1], 0.3, HexColor(gridColor)],
     ['BACKGROUND', [0, 0], [-1, 0], headBg], ['VALIGN', [0, 0], [-1, -1], 'TOP']]
@@ -151,14 +160,14 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
   if (supportRows.size) {
     const statement = referenceMethodStatement(la)
     story.push(new Paragraph('Reference support', styles.Heading3))
-    if (statement) story.push(new Paragraph(statement, small), new Spacer(1, 4))
+    if (statement) story.push(new Paragraph(esc(statement), small), new Spacer(1, 4))
     story.push(new Table([['Metric', 'Scored against', 'Curve set'], ...supportRows.values()], {
       colWidths: [1.8 * inch, 3.75 * inch, 1.5 * inch], repeatRows: 1, style: tableStyle('#e5e8ee') }), new Spacer(1, 8))
   }
   const wrows = withheldRows(la, true)
   if (wrows.length) {
-    story.push(new Paragraph('Metrics not scored', styles.Heading3), new Paragraph(withheldNote(withheld(la)), small), new Spacer(1, 4),
-      new Table([['Metric', 'Functions', 'Reason'], ...wrows.map((r) => r.map((x) => new Paragraph(x, small)))], {
+    story.push(new Paragraph('Metrics not scored', styles.Heading3), new Paragraph(esc(withheldNote(withheld(la))), small), new Spacer(1, 4),
+      new Table([['Metric', 'Functions', 'Reason'], ...wrows.map((r) => r.map((x) => new Paragraph(esc(x), small)))], {
         colWidths: [2.6 * inch, 2.75 * inch, 1.7 * inch], repeatRows: 1, style: tableStyle('#e5e8ee') }), new Spacer(1, 8))
   }
   story.push(new Paragraph("Scores are computed automatically from the assessment's reference curves. "
@@ -169,7 +178,7 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
     const ph: Rec[] = ((measured ?? {})[m.metricId] ?? {}).photos || []
     const imgs = (await Promise.all(ph.map((p) => photoImage(p.uri, 1.3 * inch, 1.3 * inch)))).filter((im): im is Image => im !== null)
     if (imgs.length) {
-      gallery.push(new Paragraph(`<b>${fn.functionName ?? ''}</b> - ${m.metricName ?? m.metricId}`, small))
+      gallery.push(new Paragraph(`<b>${esc(fn.functionName ?? '')}</b> - ${esc(m.metricName ?? m.metricId)}`, small))
       gallery.push(new Table([imgs], { colWidths: new Array(imgs.length).fill(1.42 * inch), hAlign: 'LEFT', style: [
         ['LEFTPADDING', [0, 0], [-1, -1], 0], ['TOPPADDING', [0, 0], [-1, -1], 1], ['BOTTOMPADDING', [0, 0], [-1, -1], 1]] }), new Spacer(1, 6))
     }
