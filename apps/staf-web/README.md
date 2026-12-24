@@ -363,10 +363,34 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
       notice) does not land on a file opened meanwhile, where it emptied the file's values
       (`pageEpoch`, `dropDraftNotice`). `tests/deep-open-page.test.ts` runs these on the page's own
       code without a page.
-    - Left as it is: a complete assessment with values for only some functions gives its index over
-      the functions entered, named the Ecosystem Condition Index, in the rail and in the report's
-      files. The rail says how many functions are scored. That is the method's rule (the same in a
-      new assessment while it is being entered), not Open's.
+    - A score so far (`deep/method.ts` `scoreSiteSoFar`, `isSoFar`, `conditionClaim`): the method rolls
+      up the functions that have a score, whatever their number. An assessment that covers all 20
+      functions and has values for 14 of them so gives an index, a condition claim and coverage "20 of
+      20", in a new assessment while it is being entered and in an opened file alike, and the Shiny
+      DEEP shows that as a finished index. Here the app's own score says how far the assessment is
+      entered. While a function is still open, the rail's figure is labeled "Score so far", the report
+      on the page names it so, and the condition claim in the report's CSV, GeoJSON, PDF and workbook
+      ends in "score so far: 6 of 20 functions not yet scored". A function is open when it has no
+      score and not every one of its metrics is marked not applicable at the site: one the assessor
+      set aside so is neither scored nor open. A function counts as scored on any one of its metrics,
+      as the method has it.
+      - In the comparison of scenarios (`worksheet.ts` `deepComparison`) an open scenario's index and
+        sub-indices read "so far". Between two scenarios that do not score the same functions, one of
+        them open, no change of the index or of a sub-index is stated: the rail reads "not compared,
+        other functions scored" and the table says why under it. Two scenarios open over the same
+        functions are compared as before, which is how an alternative started from Existing
+        Conditions is worked on. A scenario with nothing scored still reads "no ECI yet".
+      - The arithmetic is untouched: the index, its bounds, the sub-indices and the coverage are what
+        they were. Where no scenario has a function open, the page and the report's files are byte
+        for byte what they were.
+      - Left as they are: the numbers a program reads from the CSV and the GeoJSON; the rail of a
+        version that covers fewer than 20 functions, which already read "Score so far" over its
+        range; and the completed workbook's Summary, whose index and Change cells are formulas over
+        the functions scored, as its own note says. The workbook's claim rows carry the words, and
+        its Change cell still states a change where the page does not.
+      - The reference PDFs, all of partly entered cases, are made from the Python's own score, which
+        does not say how far it is entered, so they still match byte for byte.
+        `tests/deep-so-far.test.ts`, `tests/deep-so-far-page.test.ts`.
     - `parity/deep_reopen_probe.py` drives a browser through all of it against a build: a site
       delineated, a complete, a partial and a Draft assessment entered and saved, and the files above
       opened.

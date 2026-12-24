@@ -446,7 +446,8 @@ def _workbook(data: bytes) -> dict:
         for row in ws.iter_rows(values_only=True):
             cells = [c for c in row if c is not None and c != ""]
             text = " | ".join(str(c) for c in cells)
-            if cells and any(w in text for w in ("Ecosystem Condition Index", "Condition claim", "Assessment status", "function coverage", "functions not assessed")):
+            if cells and any(w in text for w in ("Ecosystem Condition Index", "Condition claim", "Assessment status", "function coverage", "functions not assessed",
+                                                 "score so far")):
                 rows.append(f"{ws.title}: {text[:260]}")
     return {"sheets": wb.sheetnames, "rows": rows[:40]}
 
@@ -919,7 +920,7 @@ async def open_file(cdp: Cdp, url: str, path: Path, out: Path, stem: str, read: 
     await shot(cdp, out / f"{stem}.opened.png")
     if read and res["step"]["worksheet"]:
         try:
-            res["after"] = await read_scenarios(cdp, out, f"{stem}.after", workbook=stem in ("complete", "partial", "draft"))
+            res["after"] = await read_scenarios(cdp, out, f"{stem}.after", workbook=stem in ("complete", "partial", "draft", "values-half"))
         except RuntimeError as err:
             res["readError"] = str(err)[:600]
         res["injected"] = json.loads(await cdp.js(ep.INJECT_JS))
@@ -1207,11 +1208,18 @@ def checks(res: dict) -> list:
         st = _shown(rec).get("state") or {}
         rr = _shown(rec)
         tail = rr.get("csvTail") or {}
-        # (the method's own rule, the same in a new assessment while it is being entered: read out, not counted)
-        add("S17-09", "A complete assessment with some functions entered: whether the page and the report's files give its index as complete",
-            (st.get("indexLabel") or "").lower() != "ecosystem condition index" and tail.get("Ecosystem Condition Index") in ("", None),
-            f"rail {st.get('index')!r} ({st.get('indexLabel')}); {st.get('progress')}; notes {st.get('notes')}; CSV index {tail.get('Ecosystem Condition Index')!r}, "
-            f"claim {tail.get('Condition claim')!r}, coverage {tail.get('STAF function coverage')!r}", kind="observation")
+        geo = rr.get("geojson") or {}
+        book = [r for r in (_existing(rec).get("workbook") or {}).get("rows") or [] if "score so far" in r.lower()]
+        said = "score so far:"
+        # (the method rolls up the functions that have a score, whatever their number: the index, its bounds and the
+        # coverage are what they were, and what shows the index says that it is a score so far)
+        add("S17-09", "A complete assessment with values for only some functions reads as a score so far: in the rail, in the report on the page, "
+            "and in the claim of the report's CSV, GeoJSON and workbook",
+            (st.get("indexLabel") or "").lower() == "score so far" and said in (tail.get("Condition claim") or "")
+            and said in (geo.get("condition_claim") or "") and said in (rr.get("reportText") or "").lower() and bool(book),
+            f"rail {st.get('index')!r} ({st.get('indexLabel')}); {st.get('progress')}; CSV index {tail.get('Ecosystem Condition Index')!r}, "
+            f"claim {tail.get('Condition claim')!r}, coverage {tail.get('STAF function coverage')!r}; GeoJSON claim {geo.get('condition_claim')!r}; "
+            f"report on the page says it {said in (rr.get('reportText') or '').lower()}; workbook {book[:2]}")
     # the Draft
     rec = opens.get("draft")
     if rec is not None:
