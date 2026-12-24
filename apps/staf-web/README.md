@@ -229,6 +229,21 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   `tests/xsimage.test.ts` hold its layout to matplotlib's; `parity/xsimage_compare.py` compares the pixels.
 - **Files** (`src/files/`, `src/session/`): Save and Open, Get Forms and the report downloads, made in
   the page (the assessment file, CSV, GeoJSON, workbooks, the reportlab PDFs).
+- **What Open says** (`src/session/opened.ts`, `src/session/sfariOpened.ts`, 2026-12-23): the readers
+  take a file as the Shiny readers do and never refuse a scenario list or an entry. A file the tools
+  wrote opens as before, with nothing said. For a file changed by hand or damaged, Open shows a dialog,
+  "Opened with changes", naming what it left out (a dialog, since the worksheet a file opens onto lies
+  over the page's notifications). The Shiny tools say none of this. `tests/opened.test.ts`.
+  - In all three tools: a scenario the reader did not take (a repeated id, no id, a name that cannot be
+    used, more than 10), a file saved on a scenario that was not read, and a missing or repeated
+    Existing Conditions. The next Save would write the file without them.
+  - In SFARI: a function score that is not a whole number from 0 to 15 is left blank, so the index is
+    never worked out from it, and the saved value is named. The functions an older file marks Not
+    Applicable are named too: the reader drops the mark, so each shows its saved score or is blank.
+- **Photos outside the file** (`src/shared/embedded.ts`): the tools save a photo as image data inside
+  the assessment file. A photo record with any other address (a web address, a path) is kept as saved
+  and never given to an image tag, in SFARI's and DEEP's rows and reports, so opening a file asks no
+  other computer for anything. SFARI's Open names such photos.
 - **Site photos in the PDFs** (`src/shared/photos.ts`): a JPEG photo is drawn as its own bytes, and
   reportlab names it after the samples Pillow decodes. `src/files/pdf/jpeg.ts` decodes as Pillow's
   libjpeg-turbo does (its SIMD integer IDCT included), so the names are the Shiny PDF's.
@@ -348,6 +363,37 @@ working, it can be installed with an icon, and a pushed build still reaches ever
 - `src/xs/codec.ts` decodes the archive codes, `src/xs/place.ts` places sections from the bundle's
   lines (for releases without stored positions), and `src/xs/crc32.ts` is zlib's CRC-32.
 
+## The review page
+
+A read-only page for looking at a saved SFARI file (`review.html`, `src/review/`). A reviewer opens it
+from disk, picks an assessment file and sees what the file holds, with no way to change it. It is built
+on its own and is not part of the website: `npm run build` leaves it out, and nothing in `docs/app/`
+comes from it. Run record and evidence: `notes/2026-12-23_S1_SFARI_Review/` (local only).
+
+- **One file:** `npm run build:review` writes `dist/review/review.html` (about 250 KB) with its script
+  and stylesheet folded in. `vite.review.config.ts` refuses an output path under `docs`. The page names
+  the commit and the digest of every source file it was built from.
+- **The same reader and scoring:** it imports the SFARI reader, the scenarios, the scoring and the
+  comparison (`src/session/`, `src/shared/scenarios.ts`, `src/tools/sfari/method.ts`, `compare.ts`) as
+  they are, with SFARI's three method files. No map, no data layer, no engine, no package from npm.
+  `tests/review.test.ts` lists the files the page may bring in and fails on any other.
+- **What it tells a reviewer:**
+  - a blank score, an entered zero and a score, told apart, with the rule that a blank counts as zero
+    in the index;
+  - each metric's saved evidence record, with its reason when it has no value, apart from what the
+    method could look up;
+  - the scenario the file was saved on and Existing Conditions, each with its own entries and photos;
+  - whatever the reader left out or changed, found by the code Open uses for its own notice
+    (`src/session/opened.ts`, `sfariOpened.ts`). A score SFARI could not have written holds that
+    scenario's index.
+- **Nothing leaves the page:** its content policy allows only the page's own script and stylesheet and
+  the images embedded in the file. It makes no request, keeps nothing in the browser and has no control
+  that writes.
+- **Checks:** `tests/review.test.ts` holds its numbers to SFARI's Python scoring to the last digit
+  (`parity/make_review_fixtures.py` writes the fictional files with SFARI's own Save writer).
+  `parity/review_probe.py` opens the built file in headless Edge or Chrome (`--browser`) with the
+  network cut, and records requests, storage, timings, the accessibility tree, contrast and screenshots.
+
 ## Working
 
 ```bash
@@ -356,6 +402,7 @@ npm run dev        # http://localhost:5180/proof.html?vpu=0710 ; serves /data fr
 npm test           # Vitest; fixtures from parity/make_fixtures.py
 npm run typecheck
 npm run build      # into docs/app/ (the website section), then the Jekyll check
+npm run build:review   # the review page, into dist/review/ (never docs/app/)
 ```
 
 - `proof.html` measures what a click costs and checks pulls against the stored medians:
