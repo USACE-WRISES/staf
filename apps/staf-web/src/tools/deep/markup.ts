@@ -8,7 +8,7 @@ import { info, metricAction, metricActions, photoThumb, ROW_ICONS } from '../sfa
 import {
   activePoints, type Bundle, CATEGORY_ORDER, type Coverage, coverageCaption, curveStrata, describe, documentedGap, domainWarning,
   enginePairingAdvisory, FUNCTION_SCORE_BANDS, functionScoreBandColor, FUNCTIONS_BY_ID, gapLine, INDEX_BAND_LABELS, indexBandColor,
-  indexBandLabel, indexClaim, interpCurve, isFixed, isHeld, measuredFromState, type Metric, methodText, type Rec,
+  indexBandLabel, indexClaim, interpCurve, isFixed, isHeld, isSoFar, measuredFromState, type Metric, methodText, type Rec,
   type Scored, stratumLabel, unitsOf, withheldOnlyFunctions, withheldTitle,
 } from './method'
 
@@ -386,7 +386,8 @@ export function rollupRail(sc: Scored, bundle: Bundle | null, delta: Child, cove
     delta,
     h.h4('Live rollup'),
     h.div(h.div(eci !== null && eci !== undefined ? pyFixed(eci, 2) : pyFixed(sc.ecosystemConditionIndexOverScored, 2), { class: 'sfari-eci' }),
-      h.div(eci !== null && eci !== undefined ? 'Ecosystem Condition Index' : 'Score so far', { class: 'sfari-eci-lbl' }), { class: 'sfari-eci-box' }),
+      // (an index with functions still open is over the functions scored so far: method.ts isSoFar)
+      h.div(eci !== null && eci !== undefined && !isSoFar(sc) ? 'Ecosystem Condition Index' : 'Score so far', { class: 'sfari-eci-lbl' }), { class: 'sfari-eci-box' }),
     eci !== null && eci !== undefined ? null : h.div(indexClaim(sc), { class: 'sfari-coverage-note' }),
     outcomeBar('Physical', subs.physical), outcomeBar('Chemical', subs.chemical), outcomeBar('Biological', subs.biological),
     h.h4('Functional categories', { style: 'margin-top:15px;' }),

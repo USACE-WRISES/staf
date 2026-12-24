@@ -161,14 +161,19 @@ export class ScenarioSet {
 }
 
 // ------------------------------------------------------------------ model/compare.py
-export interface Measure { value?: number | null, low?: number | null, high?: number | null }
+/** ``note``: words the comparison writes after the figure where it needs them (DEEP's "so far"). */
+export interface Measure { value?: number | null, low?: number | null, high?: number | null, note?: string }
 const isInterval = (m: Measure) => (m.value === null || m.value === undefined) && m.low != null && m.high != null
 const isEmpty = (m: Measure) => (m.value === null || m.value === undefined) && !isInterval(m)
 
 export interface ScenarioScores { eci: Measure, sub: Record<string, Measure>, functions: Record<string, Measure> }
 export type Delta = [number, number] | null
 export interface Row { key: string, label: string, group: string, digits: number, values: Measure[], deltas: Delta[] }
-export interface Comparison { names: string[], rows: Row[] }
+/** ``unstated``: for each alternative, the words that say why no change of the index is stated although both
+ * scenarios have a figure (the rail's line reads them; without them it reads "no ECI yet", which is what a
+ * scenario with nothing scored has). ``note``: a sentence under the table for the same. DEEP's
+ * (tools/deep/worksheet.ts deepComparison). */
+export interface Comparison { names: string[], rows: Row[], unstated?: (string | null)[], note?: string }
 
 export const SUB_INDICES: [string, string][] = [['physical', 'Physical'], ['chemical', 'Chemical'], ['biological', 'Biological']]
 
@@ -324,16 +329,22 @@ export function comparisonTable(cmp: Comparison): Tag {
       group = row.group
       body.push(h.tr(h.td(group || 'Functions', { colspan: String(span) }), { class: 'staf-cmp-group' }))
     }
-    const cells: Tag[] = [h.td(row.label, { class: 'staf-cmp-label' }), h.td(fmtMeasure(row.values[0], row.digits), { class: 'staf-cmp-num base' })]
+    const shown = (m: Measure) => {
+      const text = fmtMeasure(m, row.digits)
+      return text && m.note ? `${text} ${m.note}` : text
+    }
+    const cells: Tag[] = [h.td(row.label, { class: 'staf-cmp-label' }), h.td(shown(row.values[0]), { class: 'staf-cmp-num base' })]
     row.values.slice(1).forEach((v, i) => {
       const d = row.deltas[i]
       const sign = deltaSign(d)
-      cells.push(h.td(fmtMeasure(v, row.digits), { class: 'staf-cmp-num' }),
+      cells.push(h.td(shown(v), { class: 'staf-cmp-num' }),
         h.td(fmtDelta(d, row.digits), { class: 'staf-cmp-num delta' + (sign > 0 ? ' up' : sign < 0 ? ' down' : '') }))
     })
     body.push(h.tr(...cells, { class: 'staf-cmp-row' + (row.key === 'eci' ? ' headline' : '') }))
   }
-  return h.div(h.table(h.thead(h.tr(...head)), h.tbody(...body), { class: 'staf-cmp' }), { class: 'staf-cmp-wrap' })
+  // (the sentence goes over the table: the rows it speaks of are the first ones)
+  return h.div(cmp.note ? h.div(cmp.note, { class: 'staf-cmp-note', style: 'font-size:12px;color:#667;margin-bottom:8px;' }) : null,
+    h.table(h.thead(h.tr(...head)), h.tbody(...body), { class: 'staf-cmp' }), { class: 'staf-cmp-wrap' })
 }
 
 export function compareDialog(cmp: Comparison): Tag {
@@ -345,7 +356,7 @@ export function compareDialog(cmp: Comparison): Tag {
 export function railDelta(cmp: Comparison | null, index: number): Tag | null {
   if (!cmp || index < 1 || !cmp.rows.length) return null
   const d = index - 1 < cmp.rows[0].deltas.length ? cmp.rows[0].deltas[index - 1] : null
-  if (d === null) return h.div('vs Existing Conditions: no ECI yet', { class: 'staf-scen-delta' })
+  if (d === null) return h.div(`vs Existing Conditions: ${(cmp.unstated ?? [])[index - 1] || 'no ECI yet'}`, { class: 'staf-scen-delta' })
   const sign = deltaSign(d)
   return h.div('vs Existing Conditions: ECI ', h.span(fmtDelta(d, cmp.rows[0].digits), { class: sign > 0 ? 'up' : sign < 0 ? 'down' : '' }),
     { class: 'staf-scen-delta' })

@@ -317,6 +317,59 @@ export function scoreSite(bundle: Bundle, measured: Record<string, MeasuredValue
   return [scoreAssessment(scores, unassessedFunctions(bundle).map((f) => f.functionId)), results]
 }
 
+// ---------------------------------------------------------------- how far an assessment is entered
+// The Python DEEP does not say it. Its rollup is over the functions that have a score, whatever their
+// number: an assessment that covers all 20 functions and has values for 14 of them gives an index, a
+// condition claim and coverage "20 of 20", as a finished one does. Here the app's own score says how far
+// it is entered, and what shows the index says so: the rail, the report, the report's files and the
+// comparison of scenarios (worksheet.ts deepComparison). The arithmetic is the Python's, unchanged: the
+// index, its bounds and the sub-indices are what they were. Left as they are: the numbers a program reads
+// from the CSV and the GeoJSON, and the completed workbook's own cells, which its formulas compute.
+
+/** Of the functions an assessment covers (those it has a metric for): how many have a score, and how
+ * many are still open. A function is open when it has no score and not every one of its metrics is
+ * marked not applicable at the site. One whose every metric is so marked is the assessor's own
+ * statement: it is neither scored nor open, and the method leaves it out of the index. */
+export interface Progress { covered: number, scored: number, open: number }
+
+export function progressOf(bundle: Bundle | null, measured: Record<string, MeasuredValue>, result: Scored): Progress {
+  const scores: Rec = result?.functionScores ?? {}
+  const seen = new Set<string>()
+  let scored = 0
+  let open = 0
+  for (const fn of bundle?.metricsByFunction ?? []) {
+    const metrics: Metric[] = fn?.metrics ?? []
+    const fid = String(fn?.functionId ?? '')
+    if (!metrics.length || seen.has(fid)) continue
+    seen.add(fid)
+    const s = scores[fid]
+    if (s !== null && s !== undefined) scored += 1
+    else if (!metrics.every((m) => (measured ?? {})[m.metricId]?.na === true)) open += 1
+  }
+  return { covered: seen.size, scored, open }
+}
+
+/** curves.score_site as the app shows it: the same rollup, and with it how far the assessment is
+ * entered (functionsCovered, functionsScored, functionsOpen). */
+export function scoreSiteSoFar(bundle: Bundle, measured: Record<string, MeasuredValue>): [Scored, Record<string, FunctionResult>] {
+  const [result, results] = scoreSite(bundle, measured)
+  const p = progressOf(bundle, measured, result)
+  return [{ ...result, functionsCovered: p.covered, functionsScored: p.scored, functionsOpen: p.open }, results]
+}
+
+/** A result that says functions are still open: its index is a score so far. One that does not say how
+ * far it is entered (the Python's own, the reference cases') is taken as it is. */
+export const isSoFar = (result: Scored | null | undefined): boolean => Number(result?.functionsOpen || 0) > 0
+
+/** The condition claim as a report states it: index_claim, and where functions are still open, that it
+ * is a score so far and how many of the functions the assessment covers are not yet scored. (The open
+ * ones are counted, not the scored: a function set aside as not applicable is neither.) */
+export function conditionClaim(result: Scored): string {
+  const claim = indexClaim(result)
+  if (!isSoFar(result)) return claim
+  return `${claim}, score so far: ${Math.trunc(Number(result.functionsOpen || 0))} of ${Math.trunc(Number(result.functionsCovered || 0))} functions not yet scored`
+}
+
 // ---------------------------------------------------------------- assessments.py
 export interface Coverage { total: number, covered: number, excluded: number, missing: number, exclusions: Rec[], declared: boolean }
 

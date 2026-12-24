@@ -14,7 +14,7 @@ import { reportHeading, statusLabel } from '../../app/deepStatus'
 import { reachText, synthetic } from '../sfari/anchorText'
 import {
   type Bundle, coverageOf, curveStrata, enginePairingAdvisory, FUNCTION_SCORE_BAND_SHORT, FUNCTION_SCORE_BANDS, functionScoreBandColor,
-  indexBandColor, indexBandForBounds, indexClaim, measuredFromState, type Metric, metricIndex, metricWarning, predictorSourceOf, type Rec,
+  conditionClaim, indexBandColor, indexBandForBounds, isSoFar, measuredFromState, type Metric, metricIndex, metricWarning, predictorSourceOf, type Rec,
   type Scored,
 } from './method'
 import {
@@ -228,7 +228,7 @@ function headerPairs(delin: Rec, la: Bundle | null, sc: Scored, region: Rec | nu
     ['Desktop values', desktopBasisLabel(measured)],
     ['StreamCat reach', streamcatReachLabel(delin)],
     ['Ecosystem Condition Index', flt(sc.ecosystemConditionIndex)],
-    ['Condition claim', indexClaim(sc)],
+    ['Condition claim', conditionClaim(sc)],
     ['STAF function coverage', coverageLabel(la)],
     ['Flagged transfers', flaggedSummary(la) || 'none'],
     ['Physical sub-index', flt(si.physical)],
@@ -281,7 +281,7 @@ export function buildCsv(delin: Rec, la: Bundle | null, measured: Record<string,
   out.push(['Outcome', 'Sub-index'])
   for (const k of ['physical', 'chemical', 'biological']) out.push([k[0].toUpperCase() + k.slice(1), flt((sc.subIndices ?? {})[k])])
   out.push(['Ecosystem Condition Index', flt(sc.ecosystemConditionIndex)])
-  out.push(['Condition claim', indexClaim(sc)])
+  out.push(['Condition claim', conditionClaim(sc)])
   out.push(['STAF function coverage', coverageLabel(la)])
   return csvText(out)
 }
@@ -300,7 +300,7 @@ export function buildGeojson(delin: Rec, la: Bundle | null, sc: Scored, region: 
     content_digest: bundleDigest(raw), stream: dl.gnis_name ?? null, comid: dl.comid ?? null, huc8: dl.huc8 ?? null,
     drainage_area_sqkm: dl.drainage_area_sqkm ?? null, watershed_basis: (delin ?? {}).watershedBasis || 'nhdplus-v2-basin',
     engine_values_withheld: withheldN, streamcat_reach: streamcatReachLabel(delin), ecosystem_condition_index: sc.ecosystemConditionIndex ?? null,
-    ecosystem_condition_index_bounds: bounds, condition_claim: indexClaim(sc), staf_function_coverage: coverageLabel(la),
+    ecosystem_condition_index_bounds: bounds, condition_claim: conditionClaim(sc), staf_function_coverage: coverageLabel(la),
   }
   if (isMarkedFloat(dl, 'drainage_area_sqkm')) floatKeys(props, 'drainage_area_sqkm')
   floatKeys(props, 'ecosystem_condition_index')
@@ -351,17 +351,22 @@ function outcomeBar(label: string, value: number | null | undefined, indent = fa
 /** _index_claim_block */
 function indexClaimBlock(sc: Scored): Child {
   const eci = sc.ecosystemConditionIndex
-  if (eci !== null && eci !== undefined) return bar('Ecosystem Condition Index', eci, indexBandColor(eci))
+  const said = { style: 'font-size:11px;color:#8a93a3;font-style:italic;margin-top:2px;' }
+  if (eci !== null && eci !== undefined) {
+    if (!isSoFar(sc)) return bar('Ecosystem Condition Index', eci, indexBandColor(eci))
+    // functions still open: the figure is a score so far, with the claim under it as a range has
+    return new TagList(bar('Score so far', eci, indexBandColor(eci)), h.div(conditionClaim(sc), said))
+  }
   const span = sc.ecosystemConditionIndexBounds || [0.0, 1.0]
   const [low, high] = [Number(span[0]), Number(span[1])]
   const band = indexBandForBounds(low, high)
   const fill = band ? indexBandColor(low) : '#cfd6e2'
   return new TagList(
-    h.div(h.div('Ecosystem Condition Index', { class: 'easi-bar-label' }),
+    h.div(h.div(isSoFar(sc) ? 'Score so far' : 'Ecosystem Condition Index', { class: 'easi-bar-label' }),
       h.div(h.div({ class: 'easi-bar-fill', style: `margin-left:${pyFixed(low * 100, 0)}%;width:${pyFixed(Math.max(1.0, (high - low) * 100), 0)}%;background:${fill};` }),
         { class: 'easi-bar-track' }),
       h.div(`${pyFixed(low, 2)} to ${pyFixed(high, 2)}`, { class: 'easi-bar-val' }), { class: 'easi-bar-row' }),
-    h.div(indexClaim(sc), { style: 'font-size:11px;color:#8a93a3;font-style:italic;margin-top:2px;' }))
+    h.div(conditionClaim(sc), said))
 }
 
 export interface DeepReportState {

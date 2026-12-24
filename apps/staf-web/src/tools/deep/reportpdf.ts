@@ -15,7 +15,7 @@ import { photoImage } from '../../shared/photos'
 import { pdfFlowable } from '../../shared/reportmapPdf'
 import { toPrintSafe } from './fieldform'
 import { assessmentName as assessmentNameOf, metricRows, STATUS_AVAILABLE, STATUS_ENTERED, STATUS_REFERENCE_ONLY } from './forms'
-import { type Bundle, indexClaim, predictorSourceOf, type Rec, type Scored } from './method'
+import { type Bundle, conditionClaim, isSoFar, predictorSourceOf, type Rec, type Scored } from './method'
 import {
   coverageLabel, desktopBasisLabel, functionRows, pyStrOf, rows, sourceCellText, streamcatReachLabel, watershedBasisLabel, withheldRows,
 } from './report'
@@ -101,7 +101,10 @@ export async function buildPdf(delin: Rec, la: Bundle | null, measured: Record<s
     ['Desktop values', desktopBasisLabel(measured)],
     ['StreamCat reach', streamcatReachLabel(delin)],
     ['Content digest', digest || '(none)'],
-    ['Ecosystem Condition Index', indexClaim(sc)],
+    // (a score so far says more than the cell holds on one line, so it is set as a paragraph, which wraps)
+    ['Ecosystem Condition Index', isSoFar(sc)
+      ? new Paragraph(esc(conditionClaim(sc)), new ParagraphStyle('hdr', { parent: styles.BodyText, fontSize: 9, leading: 10.5 }))
+      : conditionClaim(sc)],
     ['STAF function coverage', coverageLabel(la)],
     ['Flagged transfers', new Paragraph(esc(flaggedSummary(la) || 'none'), new ParagraphStyle('hdr', { parent: styles.BodyText, fontSize: 9, leading: 10.5 }))],
   ]

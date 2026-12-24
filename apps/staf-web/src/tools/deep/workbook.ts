@@ -13,7 +13,7 @@ import type { Scenario, ScenarioScores } from '../../shared/scenarios'
 import type { SummaryInfo } from '../../shared/summary'
 import { fillSheet, filledValues, layerLabel, metricKey, SHEET_NAME } from './calculator'
 import { assessmentName } from './forms'
-import { type Bundle, indexClaim, measuredFromState, type Rec, type Scored, scoreAssessment, scoreSite } from './method'
+import { type Bundle, conditionClaim, measuredFromState, type Rec, type Scored, scoreAssessment, scoreSiteSoFar } from './method'
 import { bookFunctions } from './worksheet'
 
 /** the workbook opens on the template's Instructions, ahead of Summary (owner, 2026-10-19) */
@@ -27,7 +27,7 @@ const SUMMARY_NOTE = "Index values are the calculator's arithmetic over the func
 /** score: the application's score of one scenario's measured values. */
 function score(assessment: Bundle | null, measured: Record<string, Rec>): Scored {
   if (!assessment) return scoreAssessment({})
-  return scoreSite(assessment, measuredFromState(measured ?? {}))[0]
+  return scoreSiteSoFar(assessment, measuredFromState(measured ?? {}))[0]
 }
 
 /** workbook_scores: a scenario as its calculator computes it (the Summary's stored results). */
@@ -131,7 +131,7 @@ export async function buildWorkbook(template: Uint8Array, assessment: Bundle | n
     inputs.push({ id: s.id, name: s.name, description: s.description, fill: (xml) => fillSheet(xml, values, replaceable) })
     const sc = score(assessment, measured)
     bookScores.push(workbookScores(sc))
-    claims.push(Object.keys(sc.functionScores ?? {}).length ? indexClaim(sc) : '')
+    claims.push(Object.keys(sc.functionScores ?? {}).length ? conditionClaim(sc) : '')
     used.push([s.name, measured])
   }
   return assemble(template, SPEC, inputs, { summary: info, cells: await deepSummaryCells(template, assessment, claims), scores: bookScores,

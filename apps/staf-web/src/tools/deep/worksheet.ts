@@ -38,7 +38,7 @@ import {
   fnFooter, fnHead, fnNav, isEntered, metricRow, output, rollupRail, scorecard, secLbl, stepper, unassessedPanel, withheldCard,
 } from './markup'
 import {
-  autoStrata, type Bundle, coverageOf, FUNCTIONS, type FunctionResult, measuredFromState, type Rec, scoreAssessment, scoreSite,
+  autoStrata, type Bundle, coverageOf, FUNCTIONS, type FunctionResult, isSoFar, measuredFromState, type Rec, scoreAssessment, scoreSiteSoFar,
   type Scored, stratifierNote, unassessedFunctions, withheldForFunction,
 } from './method'
 
@@ -98,9 +98,44 @@ function claimScores(sc: Scored): ScenarioScores {
   }
 }
 
-/** workbook.comparison: DEEP's scenarios side by side, the index to 2 places and the scores to 1. */
+const NOT_COMPARED = 'not compared, other functions scored'
+const NOT_COMPARED_NOTE = 'Where two scenarios do not score the same functions and one of them still has functions to score, '
+  + 'no change of the index is stated.'
+
+/** workbook.comparison: DEEP's scenarios side by side, the index to 2 places and the scores to 1.
+ *
+ * A scenario with functions still open gives a score so far (method.ts isSoFar): its index and
+ * sub-indices say so. Between two scenarios that do not score the same functions, one of them still
+ * open, no change of the index or of a sub-index is stated: the difference could be the functions
+ * left out, and not the reach. The rail and the table say that they are not compared, and why. (All
+ * four rows are held back together, on the cautious side: a function left out weighs in some
+ * sub-indices and not in others.) Two scenarios open over the same functions are compared as
+ * before, which is how an alternative started from Existing Conditions is worked on. A function
+ * counts as scored on any one of its metrics, as the method has it. The Python DEEP states the
+ * change in every case, and so does the completed workbook's Summary, whose cells are formulas. */
 export function deepComparison(bundle: Bundle | null, names: string[], results: Scored[]): Comparison {
-  return buildComparison(names, results.map(claimScores), bookFunctions(bundle), 2, 1)
+  const scores = results.map(claimScores)
+  const soFar = results.map((r) => isSoFar(r))
+  const which = results.map((r) => Object.entries(r?.functionScores ?? {}).filter(([, s]) => s !== null && s !== undefined).map(([fid]) => fid).sort().join(' '))
+  const said = (m: Measure): Measure => ((m.value === null || m.value === undefined) && (m.low == null || m.high == null) ? m : { ...m, note: 'so far' })
+  scores.forEach((s, i) => {
+    if (!soFar[i]) return
+    s.eci = said(s.eci)
+    for (const k of Object.keys(s.sub)) s.sub[k] = said(s.sub[k])
+  })
+  const cmp = buildComparison(names, scores, bookFunctions(bundle), 2, 1)
+  const held = names.slice(1).map((_, i) => (soFar[0] || soFar[i + 1]) && which[0] !== which[i + 1])
+  // (said only where a change would have been stated: a scenario with nothing scored has no index yet)
+  const unstated = held.map((w, i) => (w && (cmp.rows[0]?.deltas[i] ?? null) !== null ? NOT_COMPARED : null))
+  for (const row of cmp.rows) {
+    if (row.group !== 'Index') continue
+    row.deltas = row.deltas.map((d, i) => (held[i] ? null : d))
+  }
+  if (unstated.some((u) => u !== null)) {
+    cmp.unstated = unstated
+    cmp.note = NOT_COMPARED_NOTE
+  }
+  return cmp
 }
 
 export class DeepWorksheet {
@@ -460,13 +495,13 @@ export class DeepWorksheet {
   private scored(): [Scored, Record<string, FunctionResult>] {
     const la = this.host.loaded()
     if (!la) return [scoreAssessment({}), {}]
-    return scoreSite(la, measuredFromState(this.measured))
+    return scoreSiteSoFar(la, measuredFromState(this.measured))
   }
 
   private score(measured: Record<string, Rec>): Scored {
     const la = this.host.loaded()
     if (!la) return scoreAssessment({})
-    return scoreSite(la, measuredFromState(measured ?? {}))[0]
+    return scoreSiteSoFar(la, measuredFromState(measured ?? {}))[0]
   }
 
   /** _walk_fns: every framework function in order, an unassessed one as its own step. */
