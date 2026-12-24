@@ -23,4 +23,13 @@ export function newDialog(ns: string, clears: string): Tag {
   })
 }
 
+/** What Open left out of the file it read (the lines of opened.ts and sfariOpened.ts), one paragraph a
+ * line, with OK. A dialog, since the worksheet a file opens onto lies over the page's notifications. */
+export function openedDialog(notes: string[]): Tag {
+  return modal(h.div(...notes.map((n) => h.p(n)), h.p('The file itself is unchanged.', { class: 'staf-opened-kept' }), { class: 'staf-opened' }), {
+    title: 'Opened with changes', easyClose: true, size: 'm', bodyClass: 'staf-dialog',
+    footer: modalButton('OK', 'sfari-btn primary staf-btn'),
+  })
+}
+
 export { h }

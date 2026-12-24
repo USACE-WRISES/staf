@@ -8,6 +8,7 @@ import { floatKeys, isMarkedFloat, markFloats, pyDumps } from '../../app/pyjson'
 import { csvText, type Cell, PyNum } from '../../files/csv'
 import { lifecycleStatus, bundleDigest } from '../../session/deep'
 import { reportFooter } from '../../shared/downloads'
+import { isEmbeddedImage } from '../../shared/embedded'
 import { modal } from '../../shared/shinyui'
 import { reportHeading, statusLabel } from '../../app/deepStatus'
 import { reachText, synthetic } from '../sfari/anchorText'
@@ -419,7 +420,8 @@ export function reportModal(st: DeepReportState): Tag {
   }
   const tr: Tag[] = []
   for (const [fn, m, val, idx, meta, raw] of rows(la, st.measured)) {
-    const ph = ((st.measured ?? {})[m.metricId] ?? {}).photos ?? []
+    // the photos whose image is in the file (as the PDF, which leaves out what it cannot read)
+    const ph: Rec[] = (((st.measured ?? {})[m.metricId] ?? {}).photos ?? []).filter((p: Rec) => isEmbeddedImage(p.uri))
     const idxTxt = meta.reference_only ? 'ref. only' : idx === null ? '—' : pyFixed(idx, 2)
     tr.push(h.tr(
       h.td(fn.functionName ?? '', { style: 'color:#8a93a3;font-size:11px;' }),

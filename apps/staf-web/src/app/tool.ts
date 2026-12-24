@@ -25,9 +25,10 @@ import { shownTool } from './shell'
 import { type Networks, StreamLayers } from './streams'
 import { flowlineAt, type FlowlineRecord } from '../engine/bundle'
 import { registerDownload } from '../files/download'
-import { CLEARS, newDialog } from '../session/dialogs'
+import { CLEARS, newDialog, openedDialog } from '../session/dialogs'
 import { readText } from '../session/file'
 import { stateFingerprint, UnsavedGuard } from '../session/guard'
+import { scenarioNotes } from '../session/opened'
 import { removeModal, showModal } from '../shared/modal'
 import { resolveSiteRegions } from '../engine/ecoregion'
 
@@ -407,6 +408,21 @@ export class Tool {
 
   // ------------------------------------------------------------------- the assessment file
 
+  /** What Open left out of the file it just read, in a dialog the assessor closes (the worksheet a file
+   * opens onto lies over the page's notifications). A file read whole shows nothing. */
+  private sayOpened(notes: string[]): void {
+    if (notes.length) showModal(openedDialog(notes))
+  }
+
+  /** The scenarios the reader left out of a file, as lines for sayOpened (never a reason not to open). */
+  private scenarioLines(text: string, scenarios: unknown): string[] {
+    try {
+      return scenarioNotes(text, scenarios)
+    } catch {
+      return []
+    }
+  }
+
   /** The report being prepared will not open (each app.py _cancel_report). */
   private cancelReport(): void {
     this.easi?.cancelReport()
@@ -513,6 +529,7 @@ export class Tool {
     this.guard.markSaved()                       // just opened: nothing unsaved yet
     this.setStep(base ? 'assess' : has ? 'basin' : 'identify')
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
+    this.sayOpened(this.scenarioLines(text, st.scenarios))
     const changed = methodChanged(st.method, scoringMethod())
     if (changed && base) notify(changed, { type: 'warning', seconds: 12 })
   }
@@ -532,11 +549,18 @@ export class Tool {
   }
 
   /** SFARI's _load_session: the site and its source as saved (a site whose source was never resolved is
-   * resolved again from its point), the evidence and the entries; the worksheet shows. */
+   * resolved again from its point), the evidence and the entries; the worksheet shows. An entry SFARI
+   * could not have written is left out and named (session/sfariOpened.ts). */
   private async openSfari(text: string): Promise<void> {
     const ws = await this.loadSfari()
-    const s = await import('../session/sfari')
+    const [s, { sfariOpened }] = await Promise.all([import('../session/sfari'), import('../session/sfariOpened')])
     const st = s.load(text)
+    let opened: { scenarios: Record<string, any> | null, notes: string[] } = { scenarios: st.scenarios, notes: [] }
+    try {
+      opened = sfariOpened(text, st)
+    } catch {
+      // the file opens as the reader took it
+    }
     let d = st.delineation
     const anchor = s.savedAnchor(d)
     const pt = s.savedPoint(d)
@@ -546,11 +570,12 @@ export class Tool {
     const dd = d.delineation ?? {}
     if (Object.keys(d).length) this.basin!.restore(d)
     this.identify!.restore(pt, anchor, dd.snapped_lat != null ? [dd.snapped_lat, dd.snapped_lon] : null, (c) => this.findReach(c))
-    ws.restore(st.evidence, st.cross_section, st.scenarios)
+    ws.restore(st.evidence, st.cross_section, opened.scenarios)
     this.guard.markSaved()
     if (!anchor && pt) this.identify!.resnap(pt[0], pt[1])
     this.setStep('review')
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
+    this.sayOpened(opened.notes)
   }
 
   /** DEEP's _load_session: the site, its source and the assessment as saved (a site whose source was never
@@ -566,12 +591,14 @@ export class Tool {
       const life = await currentLifecycle(this.data.src, s.sessionRef(st, st.assessment), st.assessment).catch(() => null)
       if (life && life !== lifecycleStatus(st.assessment)) st.assessment = { ...st.assessment, lifecycle: life }
     }
-    this.throughDraftNotice(st.assessment, () => this.restoreDeep(ws, s, sf, st))
+    const notes = this.scenarioLines(text, st.scenarios)
+    this.throughDraftNotice(st.assessment, () => this.restoreDeep(ws, s, sf, st, notes))
   }
 
-  /** _restore_session: an opened file's site, its assessment and its scenarios on screen. */
+  /** _restore_session: an opened file's site, its assessment and its scenarios on screen; ``notes``
+   * are what Open left out of its scenarios. */
   private restoreDeep(ws: Awaited<ReturnType<Tool['loadDeep']>>, s: typeof import('../session/deep'),
-    sf: typeof import('../session/sfari'), st: ReturnType<typeof import('../session/deep').load>): void {
+    sf: typeof import('../session/sfari'), st: ReturnType<typeof import('../session/deep').load>, notes: string[]): void {
     this.cancelReport()
     this.basin!.invalidate()
     let d = st.delineation
@@ -599,6 +626,7 @@ export class Tool {
     // the assessments covering the site, for the Basin pane and Change (the saved one stays chosen)
     if (Object.keys(d).length) void this.resolveAssessment()
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
+    this.sayOpened(notes)
   }
 
   /** New: a fresh assessment, asked first while there is work to lose (each app.py _new_assessment). */

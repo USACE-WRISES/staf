@@ -7,6 +7,7 @@ import { pyFixed, pyFixedComma, pyFloat } from '../../app/pyfmt'
 import { floatKeys, isMarkedFloat, pyDumps } from '../../app/pyjson'
 import { csvText, type Cell, PyNum } from '../../files/csv'
 import { reportFooter } from '../../shared/downloads'
+import { isEmbeddedImage } from '../../shared/embedded'
 import { modal } from '../../shared/shinyui'
 import { reachText, synthetic } from './anchorText'
 import type { Evidence } from './evidence'
@@ -164,7 +165,8 @@ export function reportModal(st: ReportState): Tag {
         const cell = lk ? chip(LIKERT_SHORT[lk] ?? 'N/A', likertColor(lk)) : h.span('—', { style: 'color:#aab;' })
         const evtxt = reportEvidenceValue(ed, !m.desktopSource ? 'field only' : '—')
         const note = (rc.note || '').trim()
-        const photos = rc.photos ?? []
+        // the photos whose image is in the file (as the PDF, which leaves out what it cannot read)
+        const photos = (rc.photos ?? []).filter((p) => isEmbeddedImage(p.uri))
         rows.push(h.tr(
           h.td(m.name, note ? h.div(note, { class: 'sfari-rep-note' }) : null,
             photos.length ? h.div(...photos.map((p) => h.img({ src: p.uri ?? '' })), { class: 'sfari-report-photos' }) : null),

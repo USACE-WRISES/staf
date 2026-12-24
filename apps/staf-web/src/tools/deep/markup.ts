@@ -4,7 +4,7 @@
 import { type Child, h, HTML, pyHtmlEscape, type Tag } from '../../app/htm'
 import { pyFixed, pyFloat, pyG } from '../../app/pyfmt'
 import { pyDumps } from '../../app/pyjson'
-import { info, metricAction, metricActions, ROW_ICONS } from '../sfari/markup'
+import { info, metricAction, metricActions, photoThumb, ROW_ICONS } from '../sfari/markup'
 import {
   activePoints, type Bundle, CATEGORY_ORDER, type Coverage, coverageCaption, curveStrata, describe, documentedGap, domainWarning,
   enginePairingAdvisory, FUNCTION_SCORE_BANDS, functionScoreBandColor, FUNCTIONS_BY_ID, gapLine, INDEX_BAND_LABELS, indexBandColor,
@@ -203,7 +203,7 @@ export function metricRow(m: Metric, rc: Rec | undefined, midx: number | null | 
     units ? h.span(units, { class: 'deep-unit' }) : null,
     { class: 'deep-value-box' })
   const photosRow = h.div(
-    ...photos.map((p) => h.span(h.img({ src: p.uri ?? '' }, { class: 'sfari-thumb' }),
+    ...photos.map((p) => h.span(photoThumb(p.uri),
       h.button('×', { 'data-mid': mid, 'data-id': p.id, type: 'button' }, { class: 'sfari-photo-rm' }),
       { 'data-mid': mid, 'data-id': p.id }, { class: 'sfari-thumb-wrap' })),
     h.label(new HTML(ROW_ICONS.photo), 'Add photo',

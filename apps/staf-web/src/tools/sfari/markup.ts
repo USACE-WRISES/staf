@@ -3,6 +3,7 @@
 // staf_workbook web.metric_action and friends), the score card, the suggestion line and the rollup rail.
 import { type Child, h, HTML, outputHtml, pyHtmlEscape, type Tag } from '../../app/htm'
 import { pyFixed, pyG } from '../../app/pyfmt'
+import { isEmbeddedImage, PHOTO_NOT_SHOWN } from '../../shared/embedded'
 import type { Evidence } from './evidence'
 import {
   CATEGORY_ORDER, FN_IDS, FNS_BY_CAT, functionScoreBandColor, indexBandColor, indexBandLabel, LIKERT_NA, LIKERT_ORDER,
@@ -56,6 +57,16 @@ export function scoringCriteria(rows: [string, string, string][], title?: string
   }
   return h.div(title ? h.div(title, { class: 'staf-panel-title' }) : null, sub ? h.div(sub, { class: 'staf-panel-sub' }) : null,
     h.div(...cells, { class: 'staf-crit' }))
+}
+
+const NOT_SHOWN_TILE = 'display:flex;align-items:center;justify-content:center;text-align:center;font-size:9px;line-height:1.15;'
+  + 'color:#4a5567;background:#eef1f6;'
+
+/** A saved photo's thumbnail, in SFARI's and DEEP's rows: the file's own image. A photo whose image is
+ * not in the file (shared/embedded.ts) is a tile that says so, and its address is never asked for. */
+export function photoThumb(uri: unknown): Tag {
+  if (isEmbeddedImage(uri)) return h.img({ src: uri }, { class: 'sfari-thumb' })
+  return h.span('Not shown', { title: PHOTO_NOT_SHOWN, style: NOT_SHOWN_TILE }, { class: 'sfari-thumb' })
 }
 
 // ------------------------------------------------------------------ app.py
@@ -163,7 +174,7 @@ export function metricRow(m: SfariMetric, rc: MetricRecord | undefined, e: Evide
   const opts: Tag[] = [h.option('Rate…', { value: '' })]
   for (const lv of [...LIKERT_ORDER, LIKERT_NA]) opts.push(h.option(lv, { value: lv, selected: sel === lv ? 'selected' : null }))
   const rate = h.select(...opts, { 'data-mid': mid, 'aria-label': `Rate: ${m.name}` }, { class: 'staf-rate sfari-likert-select' + (sel ? ' set' : '') })
-  const thumbs = photos.map((p) => h.span(h.img({ src: p.uri ?? '' }, { class: 'sfari-thumb' }),
+  const thumbs = photos.map((p) => h.span(photoThumb(p.uri),
     h.button('×', { 'data-mid': mid, 'data-id': p.id, type: 'button' }, { class: 'sfari-photo-rm' }),
     { 'data-mid': mid, 'data-id': p.id }, { class: 'sfari-thumb-wrap' }))
   const photosRow = h.div(...thumbs,

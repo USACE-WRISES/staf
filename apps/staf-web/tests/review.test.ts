@@ -418,7 +418,8 @@ describe('what the page is made of', () => {
   const rel = (p: string) => (p.startsWith('package:') ? p : p.slice(SRC.length).split('\\').join('/'))
   const ALLOWED = [
     'review/main.ts', 'review/model.ts', 'review/view.ts', 'review/review.css',
-    'session/file.ts', 'session/sfari.ts', 'shared/scenarios.ts', 'shared/shinyui.ts',
+    'session/file.ts', 'session/sfari.ts', 'session/opened.ts', 'session/sfariOpened.ts',
+    'shared/scenarios.ts', 'shared/shinyui.ts', 'shared/embedded.ts',
     'tools/sfari/method.ts', 'tools/sfari/compare.ts', 'tools/sfari/markup.ts',
     'app/htm.ts', 'app/pyjson.ts', 'app/pyfmt.ts', 'files/bytes.ts',
     'app/content/sfari/sfari-functions.json', 'app/content/sfari/sfari-metrics.json', 'app/content/sfari/sfari-outcome-mapping.json',

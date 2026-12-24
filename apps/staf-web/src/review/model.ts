@@ -12,12 +12,16 @@
 // Whatever the reader takes without saying (a scenario it leaves out, a shown scenario it does not find,
 // a function-level Not Applicable it drops) is said here, and an entry SFARI could not have written (a
 // score that is not a whole number from 0 to 15) holds that scenario's index instead of being scored.
+// What the reader left out is found by the same code the web tool's Open uses for its own notice
+// (session/opened.ts and session/sfariOpened.ts), so the two cannot tell a file differently.
 //
 // Nothing here reads the page, the network or the browser's storage, and nothing writes.
 import { parseJson } from '../app/pyjson'
 import { fromBase64, sha256Hex } from '../files/bytes'
 import { AssessmentFileError, readText, scenarioSet } from '../session/file'
+import { scenarioFacts } from '../session/opened'
 import * as sfariSession from '../session/sfari'
+import { functionNaMarks, savedText, validScore } from '../session/sfariOpened'
 import { BASELINE_ID, type Comparison } from '../shared/scenarios'
 import { sfariComparison } from '../tools/sfari/compare'
 import { evValueWs, type FunctionRecord } from '../tools/sfari/markup'
@@ -202,18 +206,6 @@ export function reviewEvidence(e: unknown): ReviewEvidence {
 
 // ---------------------------------------------------------------- scores
 
-/** A function score SFARI writes: a whole number from 0 to 15. */
-function validScore(v: unknown): v is number {
-  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= FUNCTION_SCORE_MAX
-}
-
-/** What a saved value reads as, for a score that cannot be used. */
-function savedText(v: unknown): string {
-  if (typeof v === 'string') return JSON.stringify(v)
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  return isObj(v) ? 'an object' : Array.isArray(v) ? 'a list' : String(v)
-}
-
 function reviewScenario(s: { id: string, name: string, description: string, state: unknown }, shownId: string, evidence: Obj): ReviewScenario {
   const state = isObj(s.state) ? s.state : {}
   const ms: Obj = isObj(state.metric_scores) ? state.metric_scores : {}
@@ -275,73 +267,45 @@ function reviewScenario(s: { id: string, name: string, description: string, stat
 
 // ---------------------------------------------------------------- what the reader takes without saying
 
-const strip = (s: string) => s.replace(/^\s+|\s+$/g, '')
 const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(', ')
 const functionName = (id: string) => FN_LIST.find((f) => f.id === id)?.name ?? id
 
 /** The functions an older file marks Not Applicable, by scenario (the reader drops the mark). */
 function functionNa(raw: Obj, legacy: boolean): Notice[] {
-  const out: Notice[] = []
-  const scan = (label: string, state: unknown) => {
-    const fs = isObj(state) ? state.function_scores : null
-    if (!isObj(fs)) return
-    const marked = Object.keys(fs).filter((k) => isObj(fs[k]) && fs[k].na === true)
-    if (!marked.length) return
-    out.push({
-      kind: 'function-na',
-      text: `In ${label} the file marks ${marked.length === 1 ? 'a function' : `${marked.length} functions`} Not Applicable (${marked.map(functionName).join(', ')}). `
-        + `SFARI no longer has that mark and the reader drops it, so ${marked.length === 1 ? 'it' : 'each'} now reads as its score, or as blank.`,
-    })
-  }
-  if (legacy) scan('Existing Conditions', raw)
-  const items = isObj(raw.scenarios) && Array.isArray(raw.scenarios.items) ? raw.scenarios.items : []
-  for (const item of items) if (isObj(item)) scan(String(item.name || item.id || 'a scenario'), item.state)
-  return out
+  return functionNaMarks(raw, legacy).map(({ scenario, functions: marked }) => ({
+    kind: 'function-na',
+    text: `In ${scenario} the file marks ${marked.length === 1 ? 'a function' : `${marked.length} functions`} Not Applicable (${marked.map(functionName).join(', ')}). `
+      + `SFARI no longer has that mark and the reader drops it, so ${marked.length === 1 ? 'it' : 'each'} now reads as its score, or as blank.`,
+  }))
 }
 
 function scenarioNotices(raw: Obj, legacy: boolean, accepted: { id: string, name: string }[], shownId: string): Notice[] {
   const out: Notice[] = []
-  const block = raw.scenarios
-  if (block === null || block === undefined) {
+  const facts = scenarioFacts(raw.scenarios, accepted, shownId)
+  if (facts.missing) {
     if (!legacy) out.push({ kind: 'no-scenarios', text: 'The file holds no scenarios. Existing Conditions is shown with nothing entered.' })
     return out
   }
-  const items: unknown[] | null = isObj(block) && Array.isArray(block.items) ? block.items : null
-  if (!items) {
+  if (facts.unreadable) {
     out.push({ kind: 'scenarios-unreadable', text: 'The scenarios in the file are not in a form the reader takes. Existing Conditions alone is shown.' })
     return out
   }
-  const byId = new Map(accepted.map((s) => [s.id, s.name]))
-  const taken = new Set<string>()
-  const dropped: string[] = []
-  let existing = 0
-  items.forEach((item, i) => {
-    const where = `entry ${i + 1}`
-    if (!isObj(item)) {
-      dropped.push(`${where} (not a scenario)`)
-      return
-    }
-    const id = String(item.id || '')
-    const name = strip(String(item.name || ''))
-    if (id === BASELINE_ID) {
-      existing += 1
-      return
-    }
-    if (!id) dropped.push(`${where} (no id)`)
-    else if (taken.has(id)) dropped.push(`${where}, "${name}" (its id "${id}" is used by an earlier scenario)`)
-    else if (byId.get(id) !== name) dropped.push(`${where}, "${name}" (a name the reader cannot use, or more than 10 scenarios)`)
-    else taken.add(id)
+  const dropped = facts.dropped.map((d) => {
+    const where = `entry ${d.entry}`
+    if (d.reason === 'not-a-scenario') return `${where} (not a scenario)`
+    if (d.reason === 'no-id') return `${where} (no id)`
+    if (d.reason === 'id-repeated') return `${where}, "${d.name}" (its id "${d.id}" is used by an earlier scenario)`
+    return `${where}, "${d.name}" (a name the reader cannot use, or more than 10 scenarios)`
   })
   if (dropped.length) {
     out.push({ kind: 'scenario-dropped', text: `The reader did not take every scenario the file lists. It left out ${dropped.join(', ')}.` })
   }
-  if (!legacy && existing === 0) {
+  if (!legacy && facts.existing === 0) {
     out.push({ kind: 'no-existing', text: 'The file has no entry for Existing Conditions. It is shown with nothing entered.' })
   }
-  if (existing > 1) out.push({ kind: 'existing-repeated', text: 'The file lists Existing Conditions more than once. Its entries are read from the first.' })
-  const named = isObj(block) ? block.active : null
-  if ((typeof named === 'string' || typeof named === 'number') && String(named) && String(named) !== shownId) {
-    out.push({ kind: 'shown-not-found', text: `The file names "${String(named)}" as the scenario it was saved on. No such scenario was read, so Existing Conditions is shown.` })
+  if (facts.existing > 1) out.push({ kind: 'existing-repeated', text: 'The file lists Existing Conditions more than once. Its entries are read from the first.' })
+  if (facts.shownNotFound !== null) {
+    out.push({ kind: 'shown-not-found', text: `The file names "${facts.shownNotFound}" as the scenario it was saved on. No such scenario was read, so Existing Conditions is shown.` })
   }
   return out
 }
