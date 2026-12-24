@@ -5,6 +5,7 @@
 import { type Child, h, type Tag } from '../../app/htm'
 import { pyFixed, pyFixedComma } from '../../app/pyfmt'
 import { FORMS_TITLE, formsDownloads } from '../../shared/downloads'
+import { webAddress } from '../../shared/embedded'
 import { actionButton, modal, modalButton, navsetPill, outputUi } from '../../shared/shinyui'
 import type { Evidence } from './evidence'
 import { CATEGORY_ORDER, FNS_BY_CAT, METRICS, METRICS_BY_FN, METRICS_BY_ID, type SfariMetric } from './method'
@@ -96,7 +97,8 @@ export function ffRows(ev: Record<string, Evidence>): [Tag[], Record<string, num
         counts[st] = (counts[st] ?? 0) + 1
         const badge = h.span(st, { class: 'ff-badge', style: `background:${BADGE[st] ?? '#eef1f6;color:#5a6478'};` })
         const val = st === 'Available' ? h.b(ed.value_text) : h.span('—', { style: 'color:#8a93a3;' })
-        const srcUrl = ed.source_url || ds.url
+        // (a saved record's address is a link only when it is a web address)
+        const srcUrl = webAddress(ed.source_url) || ds.url
         const srcName = ed.source || (ds.url ? netloc(ds.url) || null : null) || '—'
         const src = srcUrl ? h.a(srcName, { href: srcUrl, target: '_blank', rel: 'noopener' }) : srcName
         const describes = ed.anchor_label ? h.span('describes the ' + ed.anchor_label, { class: 'ff-src-sub' }) : null

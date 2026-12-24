@@ -1,7 +1,7 @@
 // SFARI's Assessment worksheet markup, as sfari/app.py builds it with htmltools (rendered by htm.ts):
 // the function list, a function's metric rows (the row design EASI, SFARI and DEEP share,
 // staf_workbook web.metric_action and friends), the score card, the suggestion line and the rollup rail.
-import { type Child, h, HTML, outputHtml, pyHtmlEscape, type Tag } from '../../app/htm'
+import { type Attrs, type Child, h, HTML, outputHtml, pyHtmlEscape, type Tag } from '../../app/htm'
 import { pyFixed, pyG } from '../../app/pyfmt'
 import { isEmbeddedImage, NOT_SHOWN_TILE, PHOTO_NOT_SHOWN } from '../../shared/embedded'
 import type { Evidence } from './evidence'
@@ -70,7 +70,8 @@ export function photoThumb(uri: unknown): Tag {
 // ------------------------------------------------------------------ app.py
 /** _info: the small circled i whose tip tooltip.js shows. */
 export function info(text?: string | null, htmlTip?: string | null): Tag | null {
-  const attrs: Record<string, string> = { onclick: 'event.preventDefault();event.stopPropagation();', tabindex: '0' }
+  // (the handler is markup written here: the markup writer takes no handler from text)
+  const attrs: Attrs = { onclick: new HTML('event.preventDefault();event.stopPropagation();'), tabindex: '0' }
   if (htmlTip) attrs['data-tip-html'] = htmlTip
   else if (text && text.trim()) attrs['data-tip'] = text.trim()
   else return null
@@ -134,7 +135,8 @@ function evidenceLine(m: SfariMetric, e: Evidence | undefined, pulling: boolean)
   const mid = m.metricId
   const ds = m.desktopSource
   if (e && e.status === 'ok') {
-    const sug = e.suggested_likert
+    // (a saved record whose suggestion is not text has none to offer)
+    const sug = typeof e.suggested_likert === 'string' ? e.suggested_likert : null
     const suggest = sug ? h.span('Suggested: ', h.b(sug),
       h.button('Use', { 'data-mid': mid, 'data-val': sug, type: 'button', title: `Use the suggested rating (${sug})` }, { class: 'staf-suggest-use sfari-suggest-chip' }),
       { class: 'staf-suggest' }) : null

@@ -17,6 +17,13 @@ export const NOT_SHOWN_TILE = 'data:image/svg+xml;base64,'
   + 'ZXh0LWFuY2hvcj0ibWlkZGxlIj5Ob3Q8L3RleHQ+PHRleHQgeD0iMjciIHk9IjM2IiBmb250LWZhbWlseT0iQXJpYWwsIEhlbHZldGljYSwgc2Fucy1zZXJpZiIgZm9udC1z'
   + 'aXplPSI5IiBmaWxsPSIjNGE1NTY3IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5zaG93bjwvdGV4dD48L3N2Zz4='
 
+/** A saved address as a link may carry it: a web address (http or https), or null. An evidence record's
+ * source address is written by the tools as one; a file can hold anything there, and nothing else is
+ * made a link, on the page or in a PDF. */
+export function webAddress(address: unknown): string | null {
+  return typeof address === 'string' && /^https?:\/\/[^\s]+$/i.test(address.trim()) ? address.trim() : null
+}
+
 /** True for a photo whose image is in the file itself. */
 export function isEmbeddedImage(uri: unknown): uri is string {
   return typeof uri === 'string' && EMBEDDED_IMAGE.test(uri)

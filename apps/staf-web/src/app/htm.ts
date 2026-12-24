@@ -8,6 +8,29 @@
 // arguments as htmltools does: objects are attributes (in order; a repeated name joins with a space),
 // anything else is a child (null, undefined and false are dropped, arrays and tag lists flattened).
 // An ``_add_ws`` attribute sets the whitespace rule, as htmltools' ``_add_ws=`` does.
+//
+// What a file holds is never markup. The tools pass a tag's attributes as objects written in the code,
+// and a value read from a file as a child, which should be text. A file can hold an object where the
+// tools write text, so:
+//
+// * an object read from a text (pyjson.ts wasRead) is never taken as attributes, and has no text to
+//   show: it is dropped, as null is;
+// * an attribute is written only under a name that is one (letters, digits, - _ . :), so no name can
+//   close the tag or open another;
+// * an event handler (on...) and a frame's own document (srcdoc) are written only from markup the code
+//   wrote (HTML), never from text;
+// * an address (href, src and the like) is written only when it is a place in or beside the page, a web
+//   or mail address, or content the page itself holds (a blob, an image written into the page): never a
+//   script, a page written into the address, or another program's own scheme;
+// * a style that would load something (an image, another sheet) is not written: the tools' own styles
+//   never do.
+//
+// These hold for every tag, whoever wrote its attributes. What they do not stop is an attribute that is
+// harmless by itself (a class, a title, a web address): for those the first rule is the one that counts.
+//
+// A number passed as a child is written as its text, and anything else that is no text is dropped, so
+// a value of the wrong kind never stops the page.
+import { wasRead } from './pyjson'
 
 /** Raw markup, written as is (htmltools.HTML). */
 export class HTML {
@@ -44,21 +67,40 @@ export function pyHtmlEscape(text: string): string {
 type Node = Tag | HTML | string
 
 function flatten(children: Child[], out: Node[] = []): Node[] {
-  for (const c of children) {
+  for (const c of children as unknown[]) {
     if (c === null || c === undefined || c === false) continue
     if (Array.isArray(c)) flatten(c, out)
     else if (c instanceof TagList) out.push(...c.children)
-    else out.push(c)
+    else if (typeof c === 'string' || c instanceof Tag || c instanceof HTML) out.push(c)
+    else if (typeof c === 'number' || typeof c === 'bigint') out.push(String(c))
+    // anything else has no text (true, an object in a list): dropped
   }
   return out
 }
+
+/** A name an attribute can have. */
+const ATTR_NAME = /^[A-Za-z_][A-Za-z0-9_:.-]*$/
+/** Attributes that hold an address the browser may follow or load. */
+const ADDRESS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'data'])
+/** The schemes an address may have (one with no scheme is a place in or beside the page). */
+const SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'blob'])
+/** Whether an address is one the page may hold (the browser ignores spaces and controls inside a scheme). */
+function allowedAddress(v: string): boolean {
+  const s = v.replace(/[\u0000-\u0020]+/g, '')
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(s)
+  if (!scheme) return true
+  return SCHEMES.has(scheme[1].toLowerCase()) || /^data:image\//i.test(s)
+}
+/** A style that loads something, or hides what it does behind an escape. */
+const LOADS = /\\|url\s*\(|image(-set)?\s*\(|@import|expression\s*\(/i
 
 /** An attribute's text (a number as an int's str(): pass a float's text as a string). */
 function attrValue(v: AttrValue): string | HTML | null {
   if (v === null || v === undefined || v === false) return null
   if (v === true) return ''
   if (typeof v === 'number') return String(v)
-  return v
+  // (a value of another kind, from a file, is no attribute's text: not written)
+  return typeof v === 'string' || v instanceof HTML ? v : null
 }
 
 export class Tag {
@@ -68,7 +110,8 @@ export class Tag {
     const kids: Child[] = []
     for (const a of args) {
       if (a !== null && typeof a === 'object' && !Array.isArray(a) && !(a instanceof Tag) && !(a instanceof TagList) && !(a instanceof HTML)) {
-        this.setAttrs(a as Attrs)
+        // attributes are objects the code wrote: one read from a file is data, and is dropped
+        if (!wasRead(a)) this.setAttrs(a as Attrs)
       } else {
         kids.push(a as Child)
       }
@@ -85,6 +128,11 @@ export class Tag {
       const v = attrValue(raw)
       if (v === null) continue
       const name = (k.endsWith('_') ? k.slice(0, -1) : k).replace(/_/g, '-')
+      if (!ATTR_NAME.test(name)) continue
+      const lower = name.toLowerCase()
+      if ((lower.startsWith('on') || lower === 'srcdoc') && !(v instanceof HTML)) continue
+      if (ADDRESS.has(lower) && typeof v === 'string' && !allowedAddress(v)) continue
+      if (lower === 'style' && typeof v === 'string' && LOADS.test(v)) continue
       const at = this.attrs.find(([n]) => n === name)
       if (at) at[1] = `${at[1] instanceof HTML ? at[1].html : at[1]} ${v instanceof HTML ? v.html : v}`
       else this.attrs.push([name, v])

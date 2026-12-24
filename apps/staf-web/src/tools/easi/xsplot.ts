@@ -109,8 +109,10 @@ export function figure(stations: number[], elevs: number[], thalweg: number | nu
     annotations.push(label(lbH, 'low bank', '#3a8a5c', clash ? LABEL_CLASH_XSHIFT_PX : undefined))
   }
   if (source) {
-    annotations.push({ font: { color: '#9aa4b2', size: 9 }, showarrow: false, text: source, x: 1.0, xanchor: 'right', xref: 'paper', y: 0,
-      yanchor: 'top', yref: 'paper', yshift: -46 })
+    // (the plot reads a few tags in its text, a link among them, and the source line can come from an
+    // opened file: its text is written as text)
+    annotations.push({ font: { color: '#9aa4b2', size: 9 }, showarrow: false, text: String(source).split('<').join('&lt;'), x: 1.0, xanchor: 'right',
+      xref: 'paper', y: 0, yanchor: 'top', yref: 'paper', yshift: -46 })
   }
   const layout: Record<string, any> = {
     annotations, dragmode: 'zoom', hovermode: 'closest',

@@ -36,4 +36,19 @@ describe("SFARI's report and desktop metrics PDFs", () => {
       same(buildDesktopMetricsPdf(k.delin, k.evidence, { invariant: true }), `${name}.metrics.pdf`)
     })
   }
+
+  it('take no link from the stream\'s name or a saved evidence text', async () => {
+    const k = parseJson(readFileSync(join(FIX, `${index.cases[0]}.json`), 'utf8'))
+    // a link written where an opened file holds its own text (a paragraph's text is markup)
+    const link = '<a href="https://example.invalid/pdf">Cedar Run</a>'
+    k.delin.delineation.gnis_name = link
+    const shown = Object.values(k.evidence as Record<string, { status?: string, value_text?: string }>).filter((e) => e.status === 'ok' && e.value_text)
+    expect(shown.length).toBeGreaterThan(0)
+    for (const e of shown) e.value_text = link
+    const report = latin1(await buildPdf(k.delin, k.metric_scores, k.function_scores, k.evidence, k.scored, k.scenario, { invariant: true, basemapPng: null }))
+    const metrics = latin1(buildDesktopMetricsPdf(k.delin, k.evidence, { invariant: true }))
+    // (the reports link each dataset's own page: none goes to the address the file brought)
+    expect(report).not.toContain('example.invalid/pdf)')
+    expect(metrics).not.toContain('example.invalid/pdf)')
+  })
 })

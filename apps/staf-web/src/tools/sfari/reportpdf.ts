@@ -11,6 +11,7 @@ import { Paragraph } from '../../files/pdf/paragraph'
 import { getSampleStyleSheet, ParagraphStyle } from '../../files/pdf/styles'
 import { type CellValue, type Cmd, Table } from '../../files/pdf/tables'
 import { displaySimplify } from '../../engine/simplify'
+import { webAddress } from '../../shared/embedded'
 import { photoImage } from '../../shared/photos'
 import { pdfFlowable } from '../../shared/reportmapPdf'
 import type { Evidence } from './evidence'
@@ -75,7 +76,7 @@ function metricsSummaryTable(evidence: Record<string, Evidence>): Table {
     const ev: Obj = (evidence ?? {})[m.metricId] || {}
     const [text, isStatus] = valueOrStatus(ev, ds)
     const val = new Paragraph(xmlEscape(text), isStatus ? smallIt : small)
-    const url: string = ev.source_url || ds.url || ''
+    const url: string = webAddress(ev.source_url) || ds.url || ''
     const name: string = ev.source || (url ? netloc(url) : '')
     let extra = ''
     if (ev.anchor_label) extra += `<br/>Describes: ${xmlEscape(toPrintSafe(ev.anchor_label))}`
@@ -113,7 +114,7 @@ export function buildDesktopMetricsPdf(delin: Obj, evidence: Record<string, Evid
   const doc = new SimpleDocTemplate({ pagesize: letter, topMargin: 0.6 * inch, bottomMargin: 0.6 * inch, leftMargin: 0.6 * inch,
     rightMargin: 0.6 * inch, title: 'SFARI Desktop Metrics', invariant })
   return doc.build([new Paragraph('SFARI Desktop Metrics', st.base.Title),
-    new Paragraph(toPrintSafe(dl.gnis_name || '(unnamed reach)'), st.base.Heading2),
+    new Paragraph(xmlEscape(toPrintSafe(dl.gnis_name || '(unnamed reach)')), st.base.Heading2),
     siteHeaderTable(delin), new Spacer(1, 10), metricsSummaryTable(evidence), new Spacer(1, 8),
     new Paragraph('Available: the value was pulled and is printed beside its function on '
       + 'the field forms. Pending: the STAF site engine is still running. '
@@ -145,7 +146,9 @@ export async function buildPdf(delin: Obj, metricScores: Record<string, MetricRe
   const bandCol: Record<string, string> = { NF: '#f5b5b5', AR: '#f5e7a6', F: '#c8d9f2' }
   const sco = sc as Obj
 
-  story.push(new Paragraph('SFARI Screening Report', styles.Title), new Paragraph(dl.gnis_name || '(unnamed reach)', styles.Heading2))
+  // (the stream's name and a saved evidence text are the file's own: a paragraph's text is markup, so
+  // they are written as text)
+  story.push(new Paragraph('SFARI Screening Report', styles.Title), new Paragraph(xmlEscape(String(dl.gnis_name || '(unnamed reach)')), styles.Heading2))
   if (scenario) {
     const [name, description] = scenario
     story.push(new Paragraph(`<b>Scenario:</b> ${xmlEscape(name)}`, styles.Normal))
@@ -203,7 +206,7 @@ export async function buildPdf(delin: Obj, metricScores: Record<string, MetricRe
     const borrowed = isBorrowed(ev)
     hasBorrowed = hasBorrowed || borrowed
     const mark = borrowed ? `<super>${BORROWED_MARK}</super>` : ''
-    mdata.push([new Paragraph(f.name, small), new Paragraph(m.name, small), lk, new Paragraph((ev.value_text || '') + mark, small)])
+    mdata.push([new Paragraph(f.name, small), new Paragraph(m.name, small), lk, new Paragraph(xmlEscape(String(ev.value_text || '')) + mark, small)])
   }
   story.push(new Table(mdata, { colWidths: [1.5 * inch, 2.0 * inch, 0.55 * inch, 2.65 * inch], repeatRows: 1, style: [
     ['FONTSIZE', [0, 0], [-1, -1], 7], ['GRID', [0, 0], [-1, -1], 0.3, HexColor('#e5e8ee')], ['BACKGROUND', [0, 0], [-1, 0], headBg],

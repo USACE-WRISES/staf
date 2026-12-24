@@ -18,6 +18,28 @@ import { pyFloat } from './pyfmt'
 /** the keys of a container (an object, or an array by index) that hold Python floats */
 const FLOATS = new WeakMap<object, Set<string>>()
 const ORDER = new WeakMap<object, string[]>()
+/** every object parseJson read from a text, and each copy made of one here (pyClone, pyCopy) */
+const READ = new WeakSet<object>()
+
+/** Whether ``value`` is an object read from a text (a file, a fetched table), or a copy of one made here.
+ * Such an object is data. The markup writer never takes one as a tag's attributes (htm.ts): a file that
+ * holds an object where the tools write text cannot put attributes, or a tag, into the page. */
+export function wasRead(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && READ.has(value)
+}
+
+/** Marks every object within ``value`` as read from a text: for a copy made another way than pyClone or
+ * pyCopy (through JSON, say) of what a file held, which would otherwise lose the mark. Returns ``value``. */
+export function asRead<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    for (const v of value) asRead(v)
+  } else {
+    READ.add(value)
+    for (const v of Object.values(value)) asRead(v)
+  }
+  return value
+}
 const INDEX_KEY = /^(0|[1-9][0-9]*)$/
 
 export class JsonError extends Error {}
@@ -167,6 +189,7 @@ class Parser {
     const s = this.s
     this.i++
     const obj: Record<string, unknown> = {}
+    READ.add(obj)
     const keys: string[] = []
     let indexKey = false
     this.ws()
@@ -282,6 +305,7 @@ export function pyClone<T>(value: T): T {
   if (f) FLOATS.set(out, new Set(f))
   const order = ORDER.get(obj)
   if (order) ORDER.set(out, pyEntries(obj).map(([k]) => k))
+  if (READ.has(obj)) READ.add(out)
   return out as T
 }
 
@@ -292,6 +316,7 @@ export function pyCopy<T extends object>(obj: T): T {
   if (f) FLOATS.set(out, new Set(f))
   const o = ORDER.get(obj)
   if (o) ORDER.set(out, [...o])
+  if (READ.has(obj)) READ.add(out)
   return out
 }
 

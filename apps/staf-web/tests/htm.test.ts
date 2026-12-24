@@ -10,7 +10,10 @@ function build(node: Tree): Child {
   if (!Array.isArray(node)) return new HTML(node.html)
   if (node[0] === 'taglist') return new TagList(...(node.slice(1) as Tree[]).map(build))
   const [name, attrs, ...kids] = node as [string, Record<string, string>, ...Tree[]]
-  return tag(name, ...kids.map(build), attrs)
+  // a handler is markup the code writes (HTML), as the tools' own info mark passes it: the writer takes
+  // none from text (tests/htm-safe.test.ts)
+  const written = Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, /^on/i.test(k) ? new HTML(v) : v]))
+  return tag(name, ...kids.map(build), written)
 }
 
 describe('htm renders as htmltools does', () => {

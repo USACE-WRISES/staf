@@ -56,8 +56,10 @@ export const START = { lat: 39.5, lon: -98.35, zoom: 4 }
 /** Stream lines show, and a click picks one, from this zoom on. */
 export const FLOW_ZOOM = 14
 
-export function esc(text: string): string {
-  return text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string)
+export function esc(text: unknown): string {
+  // (a value a file holds where the page expects text is written as its text, never a reason to stop)
+  const s = typeof text === 'string' ? text : text === null || text === undefined ? '' : String(text)
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string)
 }
 
 // ------------------------------------------------------------------------------------------ header
