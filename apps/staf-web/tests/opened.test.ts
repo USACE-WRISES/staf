@@ -21,6 +21,8 @@ import { METRICS_BY_ID, scoreAssessment } from '../src/tools/sfari/method'
 import files from './fixtures/files_ref.json'
 import ref from './fixtures/review/review_ref.json'
 
+/** the last line, whenever Open left something out or left it blank (session/sfariOpened.ts) */
+const SAVE = 'Saving writes the file without what Open left out or left blank.'
 const R = ref as any
 const S = (files as any).sessions
 const DIR = fileURLToPath(new URL('./fixtures/review/', import.meta.url))
@@ -49,6 +51,7 @@ describe('a file the tools wrote', () => {
       const got = sfariOpened(text, loaded)
       expect(got.notes, name).toEqual([])
       expect(got.scenarios, name).toBe(loaded.scenarios)
+      expect(got.evidence, name).toBe(loaded.evidence)
     }
   })
 
@@ -125,6 +128,7 @@ describe('the scenarios the reader left out', () => {
     expect(got.notes).toEqual([
       'The file lists Existing Conditions more than once. Only one of them is used.',
       'Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds 99 for Catchment hydrology in Existing Conditions.',
+      SAVE,
     ])
     expect('score' in scenarioSet(got.scenarios).baseline.state.function_scores['catchment-hydrology']).toBe(false)
     // the reader never reads Existing Conditions' name, so neither does this
@@ -133,7 +137,7 @@ describe('the scenarios the reader left out', () => {
       existing(raw).state.function_scores['catchment-hydrology'].score = 99
     })
     expect(opened(named).notes).toEqual([
-      'Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds 99 for Catchment hydrology in Existing Conditions.'])
+      'Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds 99 for Catchment hydrology in Existing Conditions.', SAVE])
   })
 
   it('reads the same in EASI and DEEP, whose files hold the same list', () => {
@@ -153,7 +157,7 @@ describe('the scenarios the reader left out', () => {
   it('never stops a file from opening', () => {
     expect(scenarioNotes('not json', null)).toEqual([])
     expect(scenarioNotes('[1, 2]', null)).toEqual([])
-    expect(sfariOpened('not json', { delineation: {}, evidence: {}, cross_section: null, scenarios: null })).toEqual({ scenarios: null, notes: [] })
+    expect(sfariOpened('not json', { delineation: {}, evidence: {}, cross_section: null, scenarios: null })).toEqual({ scenarios: null, evidence: {}, notes: [] })
   })
 })
 
@@ -177,7 +181,7 @@ describe('a score SFARI could not have written', () => {
       const loaded = sfari.load(text)
       const got = sfariOpened(text, loaded)
       expect(got.notes, name).toEqual([
-        `Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds ${saved} for Sediment continuity in Existing Conditions.`])
+        `Open left a score blank. SFARI scores are whole numbers from 0 to 15, and the file holds ${saved} for Sediment continuity in Existing Conditions.`, SAVE])
       // the worksheet gets the entry without its score; the reader's own block is not touched
       expect(scoresOf(got.scenarios, 'existing')['sediment-continuity'], name).toEqual({ note: scoresOf(loaded.scenarios, 'existing')['sediment-continuity'].note })
       expect('score' in scoresOf(loaded.scenarios, 'existing')['sediment-continuity'], name).toBe(true)
@@ -209,7 +213,8 @@ describe('a score SFARI could not have written', () => {
       'Open left out one entry of the file\'s scenario list. "Reconnected reach" has the id of an earlier scenario. Saving writes the file without it.',
       'Open left 5 scores blank. SFARI scores are whole numbers from 0 to 15, and the file holds -1 for Catchment hydrology in Existing Conditions, '
       + '16 for Surface water storage in Existing Conditions, true for Reach inflow in Existing Conditions, a list for High flow dynamics in Reconnected reach and 1 more.',
-      'Open left out 2 entries that are not score records (Streamflow regime in Existing Conditions and Hyporheic connectivity in Existing Conditions).',
+      'Open could not read what the file holds for 2 functions, and left it out (Streamflow regime in Existing Conditions and Hyporheic connectivity in Existing Conditions).',
+      SAVE,
     ])
     const fs = scoresOf(got.scenarios, 'existing')
     expect(['catchment-hydrology', 'surface-water-storage', 'reach-inflow'].map((k) => 'score' in fs[k])).toEqual([false, false, false])
@@ -217,16 +222,22 @@ describe('a score SFARI could not have written', () => {
     expect(Number.isFinite(indexOf(fs).ecosystemConditionIndexRaw)).toBe(true)
   })
 
-  it('leaves alone what never reaches the index: a function SFARI does not have', () => {
+  it('leaves out, and names, an entry for a function SFARI does not have (the worksheet counted it as a scored function)', () => {
+    const line = 'Open left out an entry for a function SFARI does not have ("not-a-function" in Existing Conditions).'
     const text = changed((raw) => { existing(raw).state.function_scores['not-a-function'] = { score: 99, na: true } })
     const loaded = sfari.load(text)
     const got = sfariOpened(text, loaded)
-    expect(got.notes).toEqual([])
-    expect(got.scenarios).toBe(loaded.scenarios)
-    // an entry there that is no record at all would stop the worksheet: it goes, with nothing to say
+    expect(got.notes).toEqual([line, SAVE])
+    expect('not-a-function' in scoresOf(got.scenarios, 'existing')).toBe(false)
+    // the reader's own block is not touched, and the entries SFARI does have are as they were
+    expect('not-a-function' in scoresOf(loaded.scenarios, 'existing')).toBe(true)
+    const rest = { ...scoresOf(loaded.scenarios, 'existing') }
+    delete rest['not-a-function']
+    expect(scoresOf(got.scenarios, 'existing')).toEqual(rest)
+    // the same for an entry there that is no record at all
     const broken = changed((raw) => { existing(raw).state.function_scores['not-a-function'] = null })
     const fixed = opened(broken)
-    expect(fixed.notes).toEqual([])
+    expect(fixed.notes).toEqual([line, SAVE])
     expect('not-a-function' in scoresOf(fixed.scenarios, 'existing')).toBe(false)
   })
 
@@ -294,7 +305,9 @@ describe('a photo that is not saved in the file as an image', () => {
     })
     const loaded = sfari.load(text)
     const got = sfariOpened(text, loaded)
-    expect(got.notes).toEqual([`4 photos are not shown, because they are not saved in the file as images (${where}).`])
+    // (what is no photo at all is said as left out, apart from the photos kept outside the file)
+    expect(got.notes).toEqual([`Open left out 2 entries that are no photo, among the photos of ${where}.`,
+      `2 photos are not shown, because they are not saved in the file as images (${where}).`, SAVE])
     const rec = got.scenarios!.items.find((s: any) => s.id === 'existing').state.metric_scores[COMPLEXITY]
     expect(rec.photos.map((p: any) => p.id)).toEqual(['a', 'b'])
     // the row draws what is left (the reader's own block, with its null entry, could not be drawn)

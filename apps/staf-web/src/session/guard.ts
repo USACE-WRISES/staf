@@ -19,9 +19,28 @@ export class UnsavedGuard {
   /** ``work``: the tool's fingerprint now, or null when there is nothing to lose. */
   constructor(private ns: string, private work: () => string | null) {}
 
-  /** Save or Open: the work as it is now is the saved work. */
+  /** Open: the work as it is now is the saved work. */
   markSaved(): void {
     this.saved = this.work()
+    this.check()
+  }
+
+  /** Save, once the browser has the file: ``work`` is the fingerprint taken when the file was made, so
+   * the saved work is what the file holds, whatever was entered since. */
+  markSavedAs(work: string | null): void {
+    this.saved = work
+    this.check()
+  }
+
+  /** The saved work as the guard holds it, for an Open that has to put the page back as it was. */
+  held(): string | null {
+    return this.saved
+  }
+
+  /** The page was put back as it was (an Open that could not finish): so is what counts as saved, and
+   * work that was unsaved before is unsaved again. */
+  putBack(saved: string | null): void {
+    this.saved = saved
     this.check()
   }
 

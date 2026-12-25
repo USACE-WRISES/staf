@@ -75,6 +75,82 @@ function withoutPhotos(state: Entries): Entries {
   return out
 }
 
+/** A record's note set (a function's or a metric's): an empty one is no note, and a record left with
+ * nothing in it is no record. A note typed and taken out again leaves the entries as they were. */
+function withNote<T extends object>(all: Record<string, T>, id: string, note: unknown): Record<string, T> {
+  const rec: Record<string, unknown> = { ...(all[id] as Record<string, unknown> | undefined) }
+  if (typeof note === 'string' && note !== '') rec.note = note
+  else delete rec.note
+  const next = { ...all }
+  if (Object.keys(rec).length) next[id] = rec as T
+  else delete next[id]
+  return next
+}
+
+/** A scenario's entries as the leave-page guard compares them: what is entered, and nothing for what is
+ * not. An empty note, a rating taken back, a list of no photos and a record left with nothing in it are
+ * the same work as no entry at all (a file can hold each of them: an older file's Not Applicable mark
+ * leaves an empty record). A photo is told by its id and its size and not read through: the guard runs
+ * after every entry, and reading every image each time held the page for over a second on a file of
+ * many photos. */
+function enteredWork(e: Partial<Entries>): unknown[] {
+  // (lists in the names' order, so the same entries compare the same whatever order they were made in:
+  // a score taken back and given again is the work it was)
+  const byName = (a: [string, unknown], b: [string, unknown]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+  return (['metric_scores', 'function_scores'] as const).map((key) => {
+    const part: [string, unknown][] = []
+    for (const [id, rec] of Object.entries((e[key] ?? {}) as Record<string, unknown>)) {
+      if (rec === null || typeof rec !== 'object') continue
+      const one: [string, unknown][] = []
+      for (const [k, v] of Object.entries(rec as Record<string, unknown>)) {
+        if (v === null || v === undefined || v === '') continue
+        if (k !== 'photos') one.push([k, v])
+        else if (Array.isArray(v) && v.length) one.push([k, v.map((p) => [p?.id ?? null, typeof p?.uri === 'string' ? p.uri.length : null])])
+      }
+      if (one.length) part.push([id, one.sort(byName)])
+    }
+    return part.sort(byName)
+  })
+}
+
+/** Open's check that a file can be shown whole: a worksheet made off the page for the file's site,
+ * evidence and scenarios, which draws and writes everything once (drawAll). Throws where the worksheet
+ * on the page would have stopped part way with nothing said (a function's page when the assessor reached
+ * it, or the report); the page is not touched. */
+export function drawCheck(delin: Record<string, any> | null, evidence: Record<string, any>, xsGeom: unknown, scenarios: Record<string, any> | null): void {
+  const d = delin && Object.keys(delin).length ? delin : null
+  const ws = new SfariWorksheet({
+    root: null as unknown as HTMLElement, data: null as unknown as PullData, step: () => 'review', delin: () => d, engineState: () => null,
+    engineLine: () => '', lookupStatus: () => '', sourceReady: () => false, setStep: () => {}, lookupBusy: () => false, engineProgress: () => null,
+  }, true)
+  ws.restore(evidence, xsGeom, lightPhotos(scenarios))
+  ws.drawAll()
+}
+
+/** A file's scenarios with each photo's image cut to its first bytes, for the check: nothing drawn or
+ * written for a photo depends on its image, and the check would otherwise write every image out many
+ * times over (the pages, each report, the file Save writes, its fingerprint), with the page standing
+ * still meanwhile: seconds, for a file of many photos. */
+function lightPhotos(scenarios: Record<string, any> | null): Record<string, any> | null {
+  const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v)
+  const items: unknown[] = isObj(scenarios) && Array.isArray(scenarios.items) ? scenarios.items : []
+  const heavy = (p: unknown): boolean => isObj(p) && typeof p.uri === 'string' && p.uri.length > 256
+  const has = items.some((item) => isObj(item) && isObj(item.state) && isObj(item.state.metric_scores)
+    && Object.values(item.state.metric_scores).some((rec) => isObj(rec) && Array.isArray(rec.photos) && rec.photos.some(heavy)))
+  if (!has) return scenarios
+  const out = pyClone(scenarios) as Record<string, any>
+  for (const item of out.items as unknown[]) {
+    const ms = isObj(item) && isObj(item.state) ? item.state.metric_scores : null
+    if (!isObj(ms)) continue
+    for (const rec of Object.values(ms)) {
+      if (!isObj(rec) || !Array.isArray(rec.photos)) continue
+      // (what says a photo is an image of the file's own, its first characters, is kept)
+      for (const p of rec.photos) if (heavy(p)) p.uri = p.uri.slice(0, 96)
+    }
+  }
+  return out
+}
+
 export class SfariWorksheet {
   metricScores: Record<string, MetricRecord> = {}
   functionScores: Record<string, FunctionRecord> = {}
@@ -99,12 +175,14 @@ export class SfariWorksheet {
   scenarios = new ScenarioSet()
   private dialog: 'new' | 'edit' | null = null
 
-  constructor(private host: WorksheetHost) {
-    this.registerDownloads()
+  /** ``offPage``: a worksheet that draws nothing on the page and takes over none of its downloads, for
+   * Open's check of a file (drawCheck). */
+  constructor(private host: WorksheetHost, private readonly offPage = false) {
+    if (!offPage) this.registerDownloads()
   }
 
   private el(id: string): HTMLElement | null {
-    return document.getElementById(`sfari-${id}`)
+    return this.offPage ? null : document.getElementById(`sfari-${id}`)
   }
 
   /** A new pick or a reset: the scores, the evidence and the place in the list go (_invalidate_selection). */
@@ -132,6 +210,12 @@ export class SfariWorksheet {
     return scenariosBlock(this.scenarios, this.entriesNow())
   }
 
+  /** Every scenario's entries as a file holds them, for Open to put back if the file it was replacing
+   * them with cannot be put on the page (``restore`` takes them). */
+  heldScenarios(): Record<string, any> {
+    return this.sessionScenarios()
+  }
+
   /** Save (save_session): the file's text for this delineation. */
   saveText(delin: Record<string, any> | null): string {
     return sfariSession.dump(delin ?? {}, this.evidence, this.xsGeom, this.sessionScenarios())
@@ -143,7 +227,7 @@ export class SfariWorksheet {
     const s = this.scenarios
     if (!Object.keys(dd).length && !this.hasEntries() && !s.hasAlternatives() && !s.baseline.description) return null
     const site = ['nhdplusid', 'comid', 'snapped_lat', 'snapped_lon'].map((k) => dd[k] ?? null)
-    const rows = this.scenarioEntries().map(([sc, e]) => [sc.id, sc.name, sc.description, e])
+    const rows = this.scenarioEntries().map(([sc, e]) => [sc.id, sc.name, sc.description, enteredWork(e)])
     return stateFingerprint(site, rows)
   }
 
@@ -158,6 +242,47 @@ export class SfariWorksheet {
     this.scenarios = sset
     this.showEntries(sset.current.state)
     this.currentFn = 0
+  }
+
+  /** Everything the worksheet draws and writes for what it holds, each scenario in turn, made and thrown
+   * away: every function's page, the list, the rail, the scenario bar, the report and its CSV and
+   * GeoJSON; then Get Forms' list, the comparison and the file Save writes. Open makes it once off the
+   * page (drawCheck), so a file that would stop one of them part way is refused before the page changes.
+   * Not made: the PDFs and the workbook, which are made when they are asked for and say so when they
+   * cannot be. */
+  drawAll(): void {
+    const s = this.scenarios
+    const shown = s.active
+    const delin = this.host.delin()
+    const d = delin ?? {}
+    const dl = d.delineation ?? {}
+    for (const item of [...s.items]) {
+      this.switchScenario(item.id)
+      FN_IDS.forEach((_, i) => {
+        this.currentFn = i
+        outputHtml(this.panel())
+      })
+      this.currentFn = 0
+      outputHtml(fnNav(this.currentFn, this.functionScores))
+      outputHtml(this.rail())
+      outputHtml(this.scenarioBar())
+      // (the report as requestReport shows it, with no map; its regions from the ecoregion the file names
+      // for the site, as summaryInfo reads it: the ones the site's point would give are not looked up)
+      const l3 = (((d.siteEngine ?? {}).site ?? {}).ecoregionL3 ?? {}).code ?? null
+      const summary = summarySection(summaryRows({ app: 'SFARI', reachName: dl.gnis_name, reachLengthFt: dl.reach_length_ft,
+        drainageAreaSqkm: dl.drainage_area_sqkm, streamOrder: dl.stream_order, regions: regionsForL3(l3) }), reportScenario(s))
+      const sc = this.scored()
+      outputHtml(reportModal({ delin: d, sc, ms: this.metricScores, fs: this.functionScores, ev: this.evidence, minimap: '', summary, title: this.reportTitle() }))
+      buildCsv(d, this.metricScores, this.functionScores, this.evidence, sc)
+      buildGeojson(d, this.functionScores, sc)
+      scenarioSuffix(s)
+    }
+    outputHtml(formsModal(ffSite(delin), ffStatus(this.evidence, this.pullState()), ffTable(this.evidence), ffPreview()))
+    if (s.hasAlternatives()) outputHtml(compareDialog(this.comparison()))
+    this.switchScenario(shown)
+    this.currentFn = 0
+    this.saveText(delin)
+    this.workFingerprint(delin)
   }
 
   private shown(): boolean {
@@ -191,6 +316,20 @@ export class SfariWorksheet {
       h.div(output('scenario_bar', this.scenarioBar()), output('rollup_rail', this.rail()), { class: 'sfari-rollup' }),
       { class: 'sfari-worksheet' })
     slot.innerHTML = outputHtml(ws)
+  }
+
+  /** The pick's lookup changed (app/tool.ts pickChanged): the worksheet's two lines for the site are
+   * drawn again. The Shiny SFARI's outputs follow the lookup by themselves; here they were drawn with the
+   * worksheet and never again, so a file whose reach had to be found again went on reading "Finding the
+   * selected stream…" whatever the lookup came to, and its Retry never showed. (Only what changed is
+   * drawn: a line drawn again under a press would lose the press.) */
+  sourceChanged(): void {
+    if (this.offPage || !this.shown()) return
+    for (const [id, content] of [['engine_line_ws', this.engineLineWs()], ['streamcat_lookup_status_ws', this.lookupWs()]] as const) {
+      const el = this.el(id)
+      const html = outputHtml(content)
+      if (el && el.innerHTML !== html) el.innerHTML = html
+    }
   }
 
   /** engine_line_ws: the engine's line, as in the Basin card (nothing once the engine is ok). */
@@ -435,7 +574,7 @@ export class SfariWorksheet {
   private stopPoll(): void {
     if (this.poll) clearInterval(this.poll)
     this.poll = null
-    removeNotification('pull')
+    if (!this.offPage) removeNotification('pull')
   }
 
   private finish(got: Record<string, Evidence> | null): void {
@@ -464,7 +603,7 @@ export class SfariWorksheet {
       }
       case 'metric_note_set': {
         if (!ev.mid) return true
-        this.metricScores = { ...this.metricScores, [ev.mid]: { ...this.metricScores[ev.mid], note: ev.note ?? '' } }
+        this.metricScores = withNote(this.metricScores, ev.mid, ev.note)
         this.setOutput('fn_suggest', this.suggestion())
         return true
       }
@@ -492,9 +631,25 @@ export class SfariWorksheet {
         this.setOutput('rollup_rail', this.rail())
         return true
       }
+      case 'fnscore_clear': {
+        // the score card's Clear: the function is not scored again (a slider cannot be moved back to no
+        // score). Its note stays; a record left with nothing in it goes, as if the function had never
+        // been touched (a note typed and taken out again is nothing).
+        if (!ev.fid || !Object.prototype.hasOwnProperty.call(this.functionScores, ev.fid)) return true
+        const rest = { ...this.functionScores[ev.fid] }
+        delete rest.score
+        if (rest.note === '' || rest.note === null || rest.note === undefined) delete rest.note
+        const next = { ...this.functionScores }
+        if (Object.keys(rest).length) next[ev.fid] = rest
+        else delete next[ev.fid]
+        this.functionScores = next
+        this.setOutput('fn_nav', fnNav(this.currentFn, this.functionScores))
+        this.setOutput('rollup_rail', this.rail())
+        return true
+      }
       case 'fn_note_set': {
         if (!ev.fid) return true
-        this.functionScores = { ...this.functionScores, [ev.fid]: { ...this.functionScores[ev.fid], note: ev.note ?? '' } }
+        this.functionScores = withNote(this.functionScores, ev.fid, ev.note)
         this.setOutput('fn_nav', fnNav(this.currentFn, this.functionScores))
         this.setOutput('rollup_rail', this.rail())
         return true
@@ -515,7 +670,11 @@ export class SfariWorksheet {
         this.retryPull()
         return true
       case 'xs_open_evt':
-        void this.openXs()
+        // (a tool that cannot open says so: without this the button would do nothing)
+        this.openXs().catch((err) => {
+          console.warn('SFARI: the cross-section tool could not be opened', err)
+          notify('The cross-section tool could not be opened.', { type: 'error', seconds: 6 })
+        })
         return true
       case 'xs_attach_evt':
         this.attachXs()
@@ -648,8 +807,12 @@ export class SfariWorksheet {
     return Object.keys(this.metricScores).length > 0 || Object.keys(this.functionScores).length > 0
   }
 
+  /** A function of SFARI's has a score (an entry under another name is no function's). */
   anyScored(): boolean {
-    return Object.values(this.functionScores).some((v) => v.score !== null && v.score !== undefined)
+    return FN_IDS.some((fid) => {
+      const score = this.functionScores[fid]?.score
+      return score !== null && score !== undefined
+    })
   }
 
   // ---------------------------------------------------------------- the report
@@ -694,7 +857,9 @@ export class SfariWorksheet {
   }
 
   /** _workbook_bytes: the scenario workbook, or the single calculator when it cannot be assembled
-   * (never a failed download). */
+   * (never a failed download). The single calculator holds Existing Conditions alone, with no Summary:
+   * the page says so, since the file itself does not (the Shiny SFARI says nothing). One way there: a
+   * scenario named as one of the calculator's own sheets, which the scenario dialog does not refuse. */
   private async workbookBytes(): Promise<Uint8Array> {
     const d = this.host.delin() ?? {}
     const entries = this.scenarioEntries()
@@ -705,7 +870,11 @@ export class SfariWorksheet {
     } catch (err) {
       console.warn('SFARI: the scenario workbook failed; serving the single calculator', err)
       const ec = entries[0][1]
-      return buildCalculator(d, ec.metric_scores ?? {}, ec.function_scores ?? {}, today)
+      const single = await buildCalculator(d, ec.metric_scores ?? {}, ec.function_scores ?? {}, today)
+      notify(entries.length > 1
+        ? 'The workbook could not be made with every scenario. This one holds Existing Conditions only, with no Summary.'
+        : 'The workbook could not be made with its Summary. This one holds the calculator only.', { type: 'warning', seconds: 12 })
+      return single
     }
   }
 
@@ -746,9 +915,18 @@ export class SfariWorksheet {
         this.finishReport()
         return
       }
-      const summary = summarySection(rows, reportScenario(this.scenarios))
-      showModal(reportModal({ delin: d, sc: this.scored(), ms: this.metricScores, fs: this.functionScores, ev: this.evidence, minimap, summary,
-        title: this.reportTitle() }))
+      try {
+        const summary = summarySection(rows, reportScenario(this.scenarios))
+        showModal(reportModal({ delin: d, sc: this.scored(), ms: this.metricScores, fs: this.functionScores, ev: this.evidence, minimap, summary,
+          title: this.reportTitle() }))
+      } catch (err) {
+        // (a report that cannot be drawn says so: without this the request would never settle. Asking
+        // again would not help, so the notice does not suggest it)
+        console.warn('SFARI: the report could not be drawn', err)
+        notify('The report could not be shown.', { type: 'error', seconds: 6 })
+        this.finishReport()
+        return
+      }
       this.finishReport(true)
     })()
   }

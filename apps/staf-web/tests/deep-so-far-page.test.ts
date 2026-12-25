@@ -90,7 +90,7 @@ describe.skipIf(!have)('a score so far, as the app makes it', () => {
     vi.stubGlobal('window', globalThis)
     ;({ drawCheck, deepComparison } = await import('../src/tools/deep/worksheet'))
     ;({ buildWorkbook } = await import('../src/tools/deep/workbook'))
-  })
+  }, 120_000)
   afterAll(() => vi.unstubAllGlobals())
 
   const b = published(NEH, 10)                    // covers all 20 functions

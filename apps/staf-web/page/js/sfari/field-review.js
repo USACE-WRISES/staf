@@ -28,6 +28,38 @@
     return { label: "Functioning", color: "#c8d9f2" };
   }
 
+  // The score the server has for a slider, as text ("" for none). The web app's own: the browser reports
+  // a change only when a drag ends on another value than it began on, so a drag away from where the
+  // slider rests and back ended with none, and the card showed a score the server never got. The score
+  // is sent when it differs from what the server has: at the change, and at the end of every gesture.
+  function sentScore(sl, card) {
+    if (sl._sent === undefined) sl._sent = card.classList.contains("unset") ? "" : String(parseInt(sl.getAttribute("value"), 10));
+    return sl._sent;
+  }
+  function showScore(sl, card) {
+    var num = card.querySelector(".sfari-fscore-num");
+    var band = card.querySelector(".sfari-fscore-band");
+    var v = parseInt(sl.value, 10), bd = bandOf(v);
+    sentScore(sl, card);
+    if (num) num.textContent = v;
+    if (band) { band.textContent = bd.label; band.style.background = bd.color; }
+    card.classList.remove("unset");
+    var st = body().querySelector(".sfari-foot-score");
+    if (st) { st.textContent = "scored"; st.classList.add("ok"); }
+  }
+  function sendScore(sl) {
+    var card = sl.closest(".sfari-scorecard");
+    if (!card || card.classList.contains("unset")) return;
+    if (sentScore(sl, card) === sl.value) return;
+    sl._sent = sl.value;
+    send("fnscore_set", { fid: sl.dataset.fid, score: parseInt(sl.value, 10) });
+  }
+  function sendScores() {
+    var b = body();
+    if (!b) return;
+    b.querySelectorAll(".sfari-fscore").forEach(sendScore);
+  }
+
   document.addEventListener("click", function (e) {
     if (!NS.mine(e.target, TOOL)) return;
     // Step navigator (data-step) — one event, so the two steppers never collide on ids.
@@ -59,6 +91,31 @@
       var sl = body().querySelector('.sfari-fscore[data-fid="' + cssEsc(fid) + '"]');
       if (sl) { sl.value = val; sl.dispatchEvent(new Event("input", { bubbles: true }));
                 sl.dispatchEvent(new Event("change", { bubbles: true })); }
+      return;
+    }
+    // Clear the function's score (the web app's own: a slider cannot be moved back to no score).
+    // The card reads as not scored again, as the server draws it, and the server forgets the score.
+    var clr = e.target.closest(".sfari-fscore-clear");
+    if (clr) {
+      var ccard = clr.closest(".sfari-scorecard");
+      // (pressed from the keyboard, the slider takes the focus the hidden button gives up. After a
+      // mouse click it does not: an arrow key would then score the function again, with nothing to
+      // show that the slider had the keyboard.)
+      var byKeys = false;
+      try { byKeys = clr.matches(":focus-visible"); } catch (err) { byKeys = false; }
+      if (ccard) {
+        var cnum = ccard.querySelector(".sfari-fscore-num");
+        var cband = ccard.querySelector(".sfari-fscore-band");
+        var csl = ccard.querySelector(".sfari-fscore");
+        if (cnum) cnum.textContent = "–";
+        if (cband) { cband.textContent = "Not scored yet"; cband.style.background = "#e7ebf1"; }
+        ccard.classList.add("unset");
+        if (csl) { csl.value = 8; csl._sent = ""; }
+        if (csl && byKeys) csl.focus(); else clr.blur();
+        var cst = body().querySelector(".sfari-foot-score");
+        if (cst) { cst.textContent = "score needed"; cst.classList.remove("ok"); }
+      }
+      send("fnscore_clear", { fid: clr.dataset.fid });
       return;
     }
     // Open the report modal.
@@ -106,22 +163,54 @@
     var sl = e.target.closest(".sfari-fscore");
     if (sl) {
       var card = sl.closest(".sfari-scorecard");
-      if (card) {
-        var num = card.querySelector(".sfari-fscore-num");
-        var band = card.querySelector(".sfari-fscore-band");
-        var v = parseInt(sl.value, 10), bd = bandOf(v);
-        if (num) num.textContent = v;
-        if (band) { band.textContent = bd.label; band.style.background = bd.color; }
-        card.classList.remove("unset");
-        var st = body().querySelector(".sfari-foot-score");
-        if (st) { st.textContent = "scored"; st.classList.add("ok"); }
-      }
+      if (card) showScore(sl, card);
       return;
     }
     var ta = e.target.closest(".sfari-metric-note");
     if (ta) { debounce(ta, function () { send("metric_note_set", { mid: ta.dataset.mid, note: ta.value }); }); return; }
     var fn = e.target.closest(".sfari-fn-note");
     if (fn) { debounce(fn, function () { send("fn_note_set", { fid: fn.dataset.fid, note: fn.value }); }); return; }
+  });
+
+  // The end of a gesture on a slider: what the card shows is what the server has. A press on the handle of
+  // an unscored slider, which ends where the handle rests (the browser reports nothing: the value did not
+  // move), gives that score. Only on the handle: a tap elsewhere on the track moves the handle where the
+  // browser moves it (and is scored there by the change), and where it does not (some touch browsers),
+  // nothing is scored, as before. "On the handle" is as wide as the presses a browser rounds to the
+  // score the handle rests at: on a wide slider a press just beside the handle moves nothing either.
+  // (only a press that began on that slider, with the main button: a drag from elsewhere that ends over
+  // it, or another button, scores nothing)
+  function onHandle(sl, x) {
+    var r = sl.getBoundingClientRect();
+    var min = parseFloat(sl.min) || 0, max = parseFloat(sl.max) || 15, v = parseFloat(sl.value);
+    if (!(max > min) || isNaN(v) || typeof x !== "number") return false;
+    // (the middle of a 16 px handle along the track; around it a finger's width, or half a score's
+    // width of track where that is more)
+    var at = r.left + 8 + (r.width - 16) * (v - min) / (max - min);
+    return Math.abs(x - at) <= Math.max(16, (r.width - 16) / (max - min) / 2);
+  }
+  var pressed = null;
+  document.addEventListener("pointerdown", function (e) {
+    var sl = e.target && e.target.closest ? e.target.closest(".sfari-fscore") : null;
+    pressed = sl && e.button === 0 && NS.mine(sl, TOOL) ? sl : null;
+  });
+  document.addEventListener("pointerup", function (e) {
+    var sl = e.target && e.target.closest ? e.target.closest(".sfari-fscore") : null;
+    if (sl && sl === pressed) {
+      var card = sl.closest(".sfari-scorecard");
+      if (card && card.classList.contains("unset") && onHandle(sl, e.clientX)) showScore(sl, card);
+    }
+    pressed = null;
+    sendScores();
+  });
+  // (a touch that turns into a scroll ends with no pointerup: nothing is scored by it, and a score the
+  // card already shows is still sent; so is one when the slider loses the keyboard)
+  document.addEventListener("pointercancel", function () { pressed = null; sendScores(); });
+  document.addEventListener("keyup", function (e) {
+    if (e.target && e.target.closest && e.target.closest(".sfari-fscore")) sendScores();
+  });
+  document.addEventListener("focusout", function (e) {
+    if (e.target && e.target.closest && e.target.closest(".sfari-fscore")) sendScores();
   });
 
   document.addEventListener("change", function (e) {
@@ -135,7 +224,7 @@
       return;
     }
     var sl = e.target.closest(".sfari-fscore");
-    if (sl) { send("fnscore_set", { fid: sl.dataset.fid, score: parseInt(sl.value, 10) }); return; }
+    if (sl) { sendScore(sl); return; }
     // Metric photo(s) chosen -> downscale, add thumbnail client-side, persist to server.
     var photo = e.target.closest(".sfari-photo");
     if (photo) {

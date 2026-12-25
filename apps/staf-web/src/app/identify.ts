@@ -91,6 +91,16 @@ function isRouted(anchor: Anchor | null): boolean {
   return anchor?.anchorKind === 'hrSurrogate'
 }
 
+/** The dashed line from a routed site's point to its reach (null: not routed, or a point is not known). */
+function routeLayer(anchor: Anchor | null): L.GeoJSON | null {
+  const clicked = anchor?.clickedStream ?? {}
+  const scored = anchor?.scoredReach ?? {}
+  if (!(isRouted(anchor) && clicked.snapLat != null && scored.snapLat != null)) return null
+  return L.geoJSON({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: {
+    type: 'LineString', coordinates: [[clicked.snapLon, clicked.snapLat], [scored.snapLon, scored.snapLat]] } }] } as GeoJSON.FeatureCollection,
+  { style: () => ROUTE_STYLE })
+}
+
 export class Identify {
   private generation = 0
   /** (lat, lon, distance ft, id): EASI's id is the reach's COMID once known, SFARI's and DEEP's the
@@ -104,6 +114,9 @@ export class Identify {
   private detail = ''
   private marker: L.CircleMarker | null = null
   private request: (() => void) | null = null      // the lookup to run again (Retry StreamCat lookup)
+  /** where the pick was last asked for (a click, or typed coordinates), for a Retry after the stream
+   * itself was not found */
+  private asked: [number, number] | null = null
   glow = false
   route = false
 
@@ -154,14 +167,7 @@ export class Identify {
   }
 
   private setRoute(anchor: Anchor | null): void {
-    const clicked = anchor?.clickedStream ?? {}
-    const scored = anchor?.scoredReach ?? {}
-    const ok = isRouted(anchor) && clicked.snapLat != null && scored.snapLat != null
-    const layer = ok
-      ? L.geoJSON({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: {
-        type: 'LineString', coordinates: [[clicked.snapLon, clicked.snapLat], [scored.snapLon, scored.snapLat]] } }] } as GeoJSON.FeatureCollection,
-      { style: () => ROUTE_STYLE })
-      : null
+    const layer = routeLayer(anchor)
     this.route = !!layer
     this.host.setSource('route', layer)
   }
@@ -184,6 +190,7 @@ export class Identify {
 
   /** A click on the map at the stream zoom, on Identify. */
   click(lat: number, lon: number): void {
+    this.asked = [lat, lon]
     this.generation += 1
     void timed('pick', this.host.key === 'easi' ? this.clickEasi(lat, lon, this.generation, false) : this.clickHr(lat, lon, this.generation, false))
   }
@@ -191,6 +198,7 @@ export class Identify {
   /** Typed coordinates: the lines around the point are read, whatever the view draws (each app's
    * coord_snap_task). */
   typed(lat: number, lon: number): void {
+    this.asked = [lat, lon]
     this.generation += 1
     void timed('pick', this.host.key === 'easi' ? this.clickEasi(lat, lon, this.generation, true) : this.clickHr(lat, lon, this.generation, true))
   }
@@ -491,12 +499,9 @@ export class Identify {
     this.generation += 1
     const gen = this.generation
     this.removePin()
-    const cid = this.host.key === 'easi' ? (point ? point[3] : null) : comidOf(anchor)
-    this.reset(point && (this.host.key === 'easi' || cid !== null) ? 'ready' : point ? 'snapping' : 'idle')
-    this.snapped = point
-    this.anchor = anchor
-    const name = anchor?.scoredReach?.gnisName
-    if (cid !== null) this.reach = { comid: cid, name: name ? String(name).trim() || null : null }
+    this.reset('idle')
+    this.asked = null
+    const cid = this.hold(point, anchor)
     this.setRoute(anchor)
     if (pin) this.placePin(pin[0], pin[1])
     this.host.changed()
@@ -506,6 +511,51 @@ export class Identify {
       this.setScored({ type: 'Feature', properties: { comid: cid, gnis_name: rec.gnis_name }, geometry: rec.geometry })
       this.host.changed()
     }, () => {})
+  }
+
+  /** What a restored pick holds: the point, its reach, and whether its lookup has still to run. Returns
+   * the reach's COMID (null: not known). */
+  private hold(point: Hit | null, anchor: Anchor | null): number | null {
+    const cid = this.host.key === 'easi' ? (point ? point[3] : null) : comidOf(anchor)
+    this.status = point && (this.host.key === 'easi' || cid !== null) ? 'ready' : point ? 'snapping' : 'idle'
+    this.snapped = point
+    this.anchor = anchor
+    const name = anchor?.scoredReach?.gnisName
+    this.reach = cid !== null ? { comid: cid, name: name ? String(name).trim() || null : null } : null
+    return cid
+  }
+
+  /** Where the pin stands ([lat, lon]; null: there is none). */
+  pinAt(): [number, number] | null {
+    const at = this.marker?.getLatLng()
+    return at ? [at.lat, at.lng] : null
+  }
+
+  /** Whether a saved site's pick can be put on the page at all (``restore``'s arguments): the point's
+   * marker and the dashed route made once, off the map, and every line the pane, the Basin card and the
+   * legend read for it made once, off the page. Open asks before it changes the page, so a file whose
+   * pick cannot be shown changes nothing. */
+  static drawable(key: ToolKey, point: Hit | null, anchor: Anchor | null, pin: [number, number] | null): boolean {
+    try {
+      if (pin) {
+        if (pin.length !== 2 || !pin.every((v) => typeof v === 'number' && Number.isFinite(v))) return false
+        L.circleMarker(pin, POINT_STYLE)
+        pin.forEach((v) => String(Number(pyFixed(v, 5))))
+      }
+      routeLayer(anchor)
+      // (a pick with no map under it, holding what restore would leave, read as the page reads it)
+      const off = new Identify({ key } as IdentifyHost)
+      off.hold(point, anchor)
+      off.glow = true
+      off.route = true
+      off.snapStatus()
+      off.lookupStatus()
+      off.reachText()
+      off.legendRows()
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** A saved site whose reach was never resolved (a file from before 2026-09-07): resolved again from
@@ -520,6 +570,7 @@ export class Identify {
     this.removePin()
     this.reset('idle')
     this.snapped = null
+    this.asked = null
     this.host.changed()
   }
 
@@ -534,9 +585,12 @@ export class Identify {
     return `${name} (COMID ${c})` + (dist ? `, ${dist} downstream` : '')
   }
 
-  /** Retry StreamCat lookup. */
+  /** Retry StreamCat lookup. Where the stream itself was not found there is no lookup to run again: the
+   * stream is found again from the same point (SFARI's worksheet offers that for a site it holds). */
   retry(): void {
-    if ((this.status === 'failed' || this.status === 'no_match') && this.request) this.request()
+    if (this.status !== 'failed' && this.status !== 'no_match') return
+    if (this.request) this.request()
+    else if (this.asked) this.typed(this.asked[0], this.asked[1])
   }
 
   // ---------------------------------------------------------------- what the pane says
@@ -631,18 +685,25 @@ export class Identify {
     return txt + '.'
   }
 
-  /** SFARI's and DEEP's lookup status output (streamcat_lookup_status). */
-  lookupStatus(): string {
+  /** SFARI's and DEEP's lookup status output (streamcat_lookup_status). ``held``: for SFARI's worksheet,
+   * where a site and its entries are on the page. There a lookup that came to nothing is not answered by
+   * choosing a stream again, which clears the site and every entry with nothing asked: the line says
+   * what is not known, and Retry is offered where the stream itself was not found too. */
+  lookupStatus(held = false): string {
     if (this.host.key === 'easi' || this.status === 'idle' || this.status === 'ready') return ''
+    const lost = this.snapped === null
     const messages: Record<string, string> = {
       snapping: 'Finding the selected stream…',
       finding: 'Finding the nearest StreamCat reach…',
       retrying: `Retrying StreamCat lookup (${Math.max(1, Math.min(3, this.attempt - 1))} of 3)…`,
-      failed: this.snapped === null ? 'Could not locate the selected stream. Choose the stream again.'
-        : 'Could not reach the StreamCat routing service. Retry the lookup to continue.',
-      no_match: 'No StreamCat reach was found downstream. Retry the lookup or choose another stream.',
+      failed: !lost ? 'Could not reach the StreamCat routing service. Retry the lookup to continue.'
+        : held ? "The stream at this site's point could not be found again, so its StreamCat reach is not known. Retry the lookup when the connection is back."
+          : 'Could not locate the selected stream. Choose the stream again.',
+      no_match: !held ? 'No StreamCat reach was found downstream. Retry the lookup or choose another stream.'
+        : lost ? "No stream was found at this site's point, so its StreamCat reach is not known."
+          : 'No StreamCat reach was found downstream of this site.',
     }
-    const retry = (this.status === 'failed' || this.status === 'no_match') && this.snapped !== null
+    const retry = (this.status === 'failed' || this.status === 'no_match') && (!lost || (held && this.asked !== null))
       ? `\n  <button class="btn btn-default action-button btn-outline-secondary btn-sm" id="${this.host.key}-retry_streamcat" type="button">\n    <span class="action-label">Retry StreamCat lookup</span>\n  </button>`
       : ''
     const spinner = ['snapping', 'finding', 'retrying'].includes(this.status)

@@ -23,14 +23,27 @@ import { base64, utf8 } from './bytes'
 
 export type FileData = Uint8Array | string
 
+/** A file with something to do once the browser has it: the header's Save tells the leave-page guard
+ * then, and not when the file is made (a file that was made and never reached the browser saved nothing). */
+export interface Built {
+  data: FileData
+  /** called once, when the file has been handed to the browser: to the download worker, which answers
+   * the tab that asked for it, or to a save from the page. Never when the file could not be made, nor
+   * when the tab a save from the page writes into was closed first. (Once the worker has asked for a
+   * file, the page cannot tell whether the tab it answers is still open: it is told all the same.) */
+  delivered?: () => void
+}
+
 export interface Download {
   /** the file's name (Shiny's ``filename=``, a value or a function read at the click) */
   filename: string | (() => string)
   /** the media type (``media_type=``) */
   mime: string
   /** the file, or null when the handler yields nothing (no file is saved) */
-  build: () => FileData | null | Promise<FileData | null>
+  build: () => FileData | Built | null | Promise<FileData | Built | null>
 }
+
+const isBuilt = (v: unknown): v is Built => v !== null && typeof v === 'object' && !(v instanceof Uint8Array) && 'data' in (v as object)
 
 const registry = new Map<string, Download>()
 const building = new Set<string>()
@@ -64,8 +77,20 @@ const capture = typeof location !== 'undefined' && new URLSearchParams(location.
 const captured: Captured[] = []
 if (capture) (window as unknown as { stafDownloads: () => Captured[] }).stafDownloads = () => captured
 
-/** A file made for a click: its name, type and bytes (null when the handler yields nothing). */
-interface Made { name: string, mime: string, bytes: Uint8Array | null }
+/** A file made for a click: its name, type and bytes (null when the handler yields nothing), and what to
+ * do once the browser has it. */
+interface Made { name: string, mime: string, bytes: Uint8Array | null, delivered?: () => void }
+
+/** The file is with the browser: its maker is told, once (a failure there is not the download's). */
+function handedOver(f: Made): void {
+  const tell = f.delivered
+  f.delivered = undefined
+  try {
+    tell?.()
+  } catch (err) {
+    console.warn('a download was handed over, and what follows it failed', err)
+  }
+}
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -91,10 +116,11 @@ export function saveFile(filename: string, data: FileData, mime = 'application/o
 function make(id: string, d: Download, name: string): Promise<Made> {
   building.add(id)
   const made = (async (): Promise<Made> => {
-    const data = await d.build()
+    const built = await d.build()
+    const data = isBuilt(built) ? built.data : built
     const bytes = data === null || data === undefined ? null : typeof data === 'string' ? utf8(data) : data
     if (bytes && capture) captured.push({ id, filename: name, mime: d.mime, size: bytes.length, base64: base64(bytes) })
-    return { name, mime: d.mime, bytes }
+    return { name, mime: d.mime, bytes, delivered: bytes && isBuilt(built) ? built.delivered : undefined }
   })()
   made.catch((err) => notify(`The file could not be made: ${errorText(err)}`, { type: 'error', seconds: 8 }))
     .finally(() => building.delete(id))
@@ -118,7 +144,11 @@ if (!capture && typeof window !== 'undefined' && typeof navigator !== 'undefined
       return
     }
     jobs.delete(e.data.token)
-    job.then((f) => port.postMessage(f), (err) => port.postMessage({ error: errorText(err) }))
+    job.then((f) => {
+      // (the tab that asked is being answered with the file: only what a message can carry is sent)
+      port.postMessage({ name: f.name, mime: f.mime, bytes: f.bytes })
+      if (f.bytes) handedOver(f)
+    }, (err) => port.postMessage({ error: errorText(err) }))
   })
   container.startMessages()
   const register = (): void => {
@@ -198,6 +228,7 @@ if (typeof document !== 'undefined') document.addEventListener('click', (e) => {
       return
     }
     saveFile(f.name, f.bytes, f.mime, tab)
+    handedOver(f)
     if (tab) tell(tab, `${f.name} is downloading. You can close this tab.`)
   }, (err) => {
     if (tab && !tab.closed) tell(tab, `The file could not be made: ${errorText(err)}. You can close this tab.`)

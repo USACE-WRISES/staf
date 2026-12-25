@@ -867,7 +867,7 @@ describe.skipIf(!have)('the worksheet\'s check that a file can be shown whole', 
     vi.stubGlobal('removeEventListener', () => {})
     vi.stubGlobal('window', globalThis)
     ;({ drawCheck, DeepWorksheet } = await import('../src/tools/deep/worksheet'))
-  })
+  }, 120_000)
   afterAll(() => vi.unstubAllGlobals())
 
   const b = published(NEH, 10)

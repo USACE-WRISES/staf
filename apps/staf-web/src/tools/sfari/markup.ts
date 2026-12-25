@@ -224,11 +224,17 @@ export function scoreCard(f: SfariFunction, fid: string, rec: FunctionRecord, su
   const hasNote = !!fnote.trim()
   const cls = 'sfari-scorecard' + (score !== null ? '' : ' unset') + (hasNote ? ' show-fnnote' : '')
   return h.div(
-    h.div(h.span('2', { class: 'sfari-step-num' }), h.span('Function score', { class: 'sfari-fscore-lbl' }), info(null, FSCORE_TIP), { class: 'sfari-fscore-head' }),
+    h.div(h.span('2', { class: 'sfari-step-num' }), h.span('Function score', { class: 'sfari-fscore-lbl' }), info(null, FSCORE_TIP),
+      // the web app's own: a slider cannot be moved back to no score (field-review.js puts the card back).
+      // At the end of the head line, so the slider's row is as wide as it was
+      h.button('Clear score', { type: 'button', 'data-fid': fid, title: 'Take this score back, so that the function has no score',
+        'aria-label': `Clear the score of ${f.name}` }, { class: 'sfari-fscore-clear' }),
+      { class: 'sfari-fscore-head' }),
     h.p(f.functionStatement ?? '', { class: 'sfari-fn-statement' }),
     h.div(h.input({ type: 'range', min: '0', max: '15', step: '1', value: String(sval), 'data-fid': fid }, { class: 'sfari-fscore' }),
       h.span(score !== null ? String(score) : '–', { class: 'sfari-fscore-num' }),
-      h.span(bandLbl, { class: 'sfari-fscore-band', style: `background:${bandCol};` }), { class: 'sfari-fscore-row' }),
+      h.span(bandLbl, { class: 'sfari-fscore-band', style: `background:${bandCol};` }),
+      { class: 'sfari-fscore-row' }),
     output('fn_suggest', suggestion),
     metricActions(metricAction('fnnote', 'Note', { on: hasNote, has: hasNote, title: 'Justification or notes, especially if the score differs from the suggestion' })),
     h.textarea(fnote, { 'data-fid': fid, placeholder: 'Justification / notes (especially if the score differs from the suggestion)…' }, { class: 'sfari-fn-note staf-metric-note' }),
@@ -285,7 +291,8 @@ function bar(label: string, value: number, color: string, fmt: (v: number) => st
 /** rollup_rail */
 export function rollupRail(sc: Scored, fs: Record<string, FunctionRecord>, delta: Child = null): Child[] {
   const eci = sc.ecosystemConditionIndex
-  const nScored = Object.values(fs).filter((v) => v.score !== null && v.score !== undefined).length
+  // (SFARI's own functions: an entry under another name is no function's, and is never counted)
+  const nScored = FN_IDS.filter((fid) => fs[fid]?.score !== null && fs[fid]?.score !== undefined).length
   const chips = CATEGORY_ORDER.map((cat) => {
     const lbl = sc.categoryLabels[cat]
     const val = lbl === undefined

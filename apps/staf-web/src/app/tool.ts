@@ -24,9 +24,9 @@ import * as shim from './shim'
 import { shownTool } from './shell'
 import { type Networks, StreamLayers } from './streams'
 import { flowlineAt, type FlowlineRecord } from '../engine/bundle'
-import { registerDownload } from '../files/download'
+import { type Built, registerDownload } from '../files/download'
 import { CLEARS, newDialog, notOpenedDialog, openedDialog } from '../session/dialogs'
-import { readText } from '../session/file'
+import { AssessmentFileError, readText } from '../session/file'
 import { stateFingerprint, UnsavedGuard } from '../session/guard'
 import { removeModal, showModal, whenModalClosed } from '../shared/modal'
 import { resolveSiteRegions } from '../engine/ecoregion'
@@ -51,6 +51,25 @@ export type AppData = EasiData & { points: PointTables }
 
 /** A stop while a file is put on the page that Open words itself (putOnPage says it as it is). */
 class OpenStop extends Error {}
+
+/** A file Open does not put on the page, with the reason in whole sentences: it is said in a dialog
+ * that stays up ("File not opened"), since the page goes on showing what it showed before. */
+class NotOpened extends Error {
+  constructor(readonly lines: string[]) {
+    super(lines.join(' '))
+  }
+}
+
+/** What SFARI's page holds, in the shape Open puts a file on it: the site with its source, the pick, the
+ * evidence, the hydraulics geometry and every scenario's entries. */
+interface SfariPage {
+  d: Record<string, any>
+  anchor: Record<string, any> | null
+  pt: [number, number, number, number | null] | null
+  evidence: Record<string, any>
+  xs: unknown
+  scenarios: Record<string, any> | null
+}
 
 export class Tool {
   readonly key: ToolKey
@@ -305,7 +324,8 @@ export class Tool {
       const identify = this.identify!
       this.sfari = new SfariWorksheet({
         root: this.root, data: this.data, step: () => this.step, delin: () => basin.delin,
-        engineState: () => basin.engineState, engineLine: () => basin.engineLine(), lookupStatus: () => identify.lookupStatus(),
+        // (the lookup's line as a worksheet shows it: a site and its entries are on the page)
+        engineState: () => basin.engineState, engineLine: () => basin.engineLine(), lookupStatus: () => identify.lookupStatus(true),
         sourceReady: () => identify.ready(), setStep: (s) => this.setStep(s), lookupBusy: () => identify.busy(),
         engineProgress: () => basin.engineProgress(),
       })
@@ -464,9 +484,15 @@ export class Tool {
     }
   }
 
-  /** Open, before it changes the page: a saved site the map cannot draw is refused. */
-  private siteDrawable(d: Record<string, any>): void {
-    if (Object.keys(d).length && !this.basin!.drawable(d)) throw new Error('the saved site cannot be drawn on the map.')
+  /** Open, before it changes the page: a saved site the map cannot draw is refused. Its outline, and its
+   * pick as Open is about to restore it (``pick``: the point, its reach's classification and where the
+   * pin goes): the marker, the dashed route and the lines the pane reads for them. SFARI's Open gives
+   * its pick. EASI's and DEEP's do not: a pick that cannot be drawn stops theirs while the file is put on
+   * the page, which clears it (putOnPage), as they were built to. */
+  private siteDrawable(d: Record<string, any>, pick?: { point: Parameters<Identify['restore']>[0], anchor: Parameters<Identify['restore']>[1],
+    pin: [number, number] | null }): void {
+    const drawable = (!Object.keys(d).length || this.basin!.drawable(d)) && (!pick || Identify.drawable(this.key, pick.point, pick.anchor, pick.pin))
+    if (!drawable) throw new Error('the saved site cannot be drawn on the map.')
   }
 
   /** Open, putting a file on the page: the saved site drawn, or Open stops (putOnPage clears the page).
@@ -497,25 +523,35 @@ export class Tool {
     return delin ? stateFingerprint('deep', ['nhdplusid', 'comid', 'snapped_lat', 'snapped_lon'].map((k) => (delin.delineation ?? {})[k] ?? null)) : null
   }
 
-  /** Save: the file's text (each app.py save_session: the saved work is marked first). */
-  private async saveText(): Promise<string> {
-    const delin = this.basin?.delin ?? null
+  /** Save: the file's text, and what the leave-page guard is told once the browser has the file. The
+   * work the file holds is the saved work from then on, and not before: a Save whose file could not be
+   * made, or whose tab was closed before the file reached it, leaves the page asking before it is left.
+   * (Each app.py save_session marks the work saved first: there the server that marks it writes the file.) */
+  private async saveText(): Promise<Built> {
+    // (the site, the work and the text are taken together, after every wait: what is entered, or picked,
+    // while the file is on its way is not in it)
+    const file = (text: string, work: string | null): Built => ({ data: text, delivered: () => this.guard.markSavedAs(work) })
     if (this.key === 'easi') {
       const ws = await this.loadEasi()
-      this.guard.markSaved()
-      return ws.saveText(delin)
+      const work = this.workFingerprint()
+      return file(ws.saveText(this.basin?.delin ?? null), work)
     }
     if (this.key === 'sfari') {
       const ws = await this.loadSfari()
-      this.guard.markSaved()
-      return ws.saveText(delin)
+      const work = this.workFingerprint()
+      return file(ws.saveText(this.basin?.delin ?? null), work)
     }
-    // DEEP: the region the site falls in is stamped into the provenance (_site_region)
+    // DEEP: the region the site falls in is stamped into the provenance (_site_region). It is looked up
+    // for the site as it is then, so a site picked or cleared meanwhile is looked up again
     const ws = await this.loadDeep()
-    const dd = delin?.delineation ?? {}
-    const region = await resolveSiteRegions(this.data.src, dd.snapped_lat ?? null, dd.snapped_lon ?? null)
-    this.guard.markSaved()
-    return ws.saveText(delin, this.loaded, region)
+    for (;;) {
+      const delin = this.basin?.delin ?? null
+      const dd = delin?.delineation ?? {}
+      const region = await resolveSiteRegions(this.data.src, dd.snapped_lat ?? null, dd.snapped_lon ?? null)
+      if ((this.basin?.delin ?? null) !== delin) continue
+      const work = this.workFingerprint()
+      return file(ws.saveText(delin, this.loaded, region), work)
+    }
   }
 
   /** The file input shows the chosen file as Shiny's does once its upload completes. */
@@ -542,7 +578,9 @@ export class Tool {
     try {
       text = readText(new Uint8Array(await file.arrayBuffer()))
     } catch (err) {
-      notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
+      // (bytes that are no UTF-8 text: a workbook, or an assessment saved again in another encoding)
+      if (this.key === 'sfari') this.sayNotOpened(new NotOpened(['The file cannot be read: it is not saved as text the way STAF assessment files are.']))
+      else notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
       return
     }
     try {
@@ -550,9 +588,22 @@ export class Tool {
       else if (this.key === 'sfari') await this.openSfari(text)
       else await this.openDeep(text)
     } catch (err) {
-      notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
+      this.sayNotOpened(err)
     }
     this.guard.soon()
+  }
+
+  /** Why Open did not open a file. A reason Open gives in whole sentences stays up in a dialog: the page
+   * goes on showing what it showed, and a notice that is gone in six seconds leaves nothing to say that
+   * the chosen file is not what is shown. SFARI's Open words every refusal that way. EASI's and DEEP's
+   * readers' own refusals are a notice, as in the Shiny tools. */
+  private sayNotOpened(err: unknown): void {
+    if (err instanceof NotOpened) {
+      this.cancelReport()               // a report being prepared must not take the reason's place
+      showModal(notOpenedDialog(err.lines))
+      return
+    }
+    notify(`Could not load assessment: ${err instanceof Error ? err.message : String(err)}`, { type: 'error', seconds: 6 })
   }
 
   /** The V2 reach a saved site names, for its glow (each app's source_geometry_task). */
@@ -629,35 +680,149 @@ export class Tool {
 
   /** SFARI's _load_session: the site and its source as saved (a site whose source was never resolved is
    * resolved again from its point), the evidence and the entries; the worksheet shows. An entry SFARI
-   * could not have written is left out and named (session/sfariOpened.ts). */
+   * could not have written is left out and named (session/sfariOpened.ts). A file that could not be shown
+   * whole is refused before the page changes, as EASI's and DEEP's are, and the reason stays up in a
+   * dialog: a site SFARI cannot read (siteUnreadable), one the map cannot draw (siteDrawable), entries
+   * with no site, and anything the worksheet could not draw or write (its drawCheck). The Shiny SFARI
+   * opens such a file, and a function's page or the report then stops with nothing said when the
+   * assessor reaches it. Should a file still stop while it is put on the page, the assessment that was
+   * on the page is put back as it was. */
   private async openSfari(text: string): Promise<void> {
     const ws = await this.loadSfari()
-    const [s, { sfariOpened }] = await Promise.all([import('../session/sfari'), import('../session/sfariOpened')])
-    const st = s.load(text)
-    let opened: { scenarios: Record<string, any> | null, notes: string[] } = { scenarios: st.scenarios, notes: [] }
+    const [s, { hasEntries, notAssessment, sfariOpened, siteUnreadable }, { drawCheck }] = await Promise.all([import('../session/sfari'),
+      import('../session/sfariOpened'), import('../tools/sfari/worksheet')])
+    let st: ReturnType<typeof s.load>
+    try {
+      st = s.load(text)
+    } catch (err) {
+      // the reader's own refusal, as a whole sentence (its words complete "Could not load assessment: ")
+      if (err instanceof AssessmentFileError) throw new NotOpened([err.message.charAt(0).toUpperCase() + err.message.slice(1)])
+      // (what is no SFARI file can stop the reader in the engine's own words: they stay in the console)
+      console.warn('SFARI: the file could not be read', err)
+      throw new NotOpened(['The file cannot be read as a SFARI assessment.'])
+    }
+    // a file that is no assessment at all is not opened as an empty one, in place of what the page holds
+    if (notAssessment(text)) throw new NotOpened(['This is not a SFARI assessment file.'])
+    let d = st.delineation
+    const has = Object.keys(d).length > 0
+    // a site SFARI cannot read is refused: its numbers and names are shown, drawn and written as they are
+    const unreadable = siteUnreadable(d)
+    if (unreadable) throw new NotOpened([`The file's site cannot be read: ${unreadable}.`])
+    let opened: ReturnType<typeof sfariOpened>
+    let anchor: Record<string, any> | null
+    let pt: ReturnType<typeof s.savedPoint>
     try {
       opened = sfariOpened(text, st)
-    } catch {
-      // the file opens as the reader took it
+      anchor = s.savedAnchor(d)
+      pt = s.savedPoint(d)
+      // (a COMID the file gives as text is the reader's to take: the page's pick reads the number)
+      if (anchor) anchor = this.numberedAnchor(anchor, s.comid(anchor))
+    } catch (err) {
+      // entries that could not be held against what SFARI writes are not opened on trust
+      console.warn('SFARI: the saved entries could not be checked', err)
+      throw new NotOpened(["The file's entries could not be checked."])
     }
-    let d = st.delineation
-    const anchor = s.savedAnchor(d)
-    const pt = s.savedPoint(d)
-    this.siteDrawable(d)
-    this.putOnPage(() => {
-      this.cancelReport()
-      this.basin!.invalidate()
-      if (anchor && pt && Object.keys(d).length) d = this.attachAnchor(d, anchor, s.comid(anchor))
-      const dd = d.delineation ?? {}
-      if (Object.keys(d).length) this.restoreSite(d)
-      this.identify!.restore(pt, anchor, dd.snapped_lat != null ? [dd.snapped_lat, dd.snapped_lon] : null, (c) => this.findReach(c))
-      ws.restore(st.evidence, st.cross_section, opened.scenarios)
-      this.guard.markSaved()
-      if (!anchor && pt) this.identify!.resnap(pt[0], pt[1])
-      this.setStep('review')
-    })
+    // entries can be shown only for a site: with none, the page would hold them unseen, and Save would write them
+    if (!has && hasEntries(opened.scenarios)) throw new NotOpened(['The file holds entries and no site to show them for.'])
+    const dd = d.delineation ?? {}
+    const pin: [number, number] | null = dd.snapped_lat != null ? [dd.snapped_lat, dd.snapped_lon] : null
+    try {
+      this.siteDrawable(d, { point: pt, anchor, pin })
+    } catch {
+      throw new NotOpened(["The file's site cannot be drawn on the map."])
+    }
+    try {
+      if (anchor && pt && has) d = this.attachAnchor(d, anchor, s.comid(anchor))
+      // everything the worksheet would draw and write for the file, made once off the page
+      drawCheck(d, opened.evidence, st.cross_section, opened.scenarios)
+    } catch (err) {
+      console.warn('SFARI: the saved assessment cannot be shown', err)
+      throw new NotOpened(['SFARI cannot show part of this file.'])
+    }
+    const file: SfariPage = { d, anchor, pt, evidence: opened.evidence, xs: st.cross_section, scenarios: opened.scenarios }
+    // what the page holds now, should the file still stop part way (the checks above are made off the page)
+    const before = this.sfariHeld(ws, s)
+    try {
+      this.putOnPage(() => this.sfariOnPage(ws, file, pin))
+    } catch (err) {
+      // the page was cleared. What it held goes back on it, unsaved work as unsaved as it was: an Open
+      // that fails never costs the assessment that was open
+      if (before && this.sfariPutBack(ws, before)) throw new NotOpened(['SFARI cannot show part of this file.'])
+      // the page is cleared: the worst an Open can come to is said in the dialog that stays up, too
+      const said = err instanceof Error ? err.message : String(err)
+      throw new NotOpened([said.charAt(0).toUpperCase() + said.slice(1), ...(before ? ['The assessment that was on the page could not be put back.'] : [])])
+    }
     notify('Assessment loaded. Resuming.', { type: 'message', seconds: 4 })
     this.sayOpened(opened.notes)
+  }
+
+  /** The anchor with its reach's COMID as the number the page's pick reads. */
+  private numberedAnchor(anchor: Record<string, any>, cid: number | null): Record<string, any> {
+    const scored = anchor.scoredReach
+    if (cid === null || scored === null || typeof scored !== 'object' || scored.comid === cid) return anchor
+    const reach = pyCopy(scored)
+    pySet(reach, 'comid', cid)
+    const out = pyCopy(anchor)
+    pySet(out, 'scoredReach', reach)
+    return out
+  }
+
+  /** A SFARI assessment put on the page: the site drawn, the pick restored (``pin``: where its marker
+   * goes), the worksheet holding the evidence and the entries, shown on the function ``fn``. */
+  private sfariOnPage(ws: Awaited<ReturnType<Tool['loadSfari']>>, f: SfariPage, pin: [number, number] | null, fn = 0): void {
+    this.cancelReport()
+    this.basin!.invalidate()
+    if (Object.keys(f.d).length) this.restoreSite(f.d)
+    this.identify!.restore(f.pt, f.anchor, pin, (c) => this.findReach(c))
+    ws.restore(f.evidence, f.xs, f.scenarios)
+    ws.currentFn = fn
+    this.guard.markSaved()
+    if (!f.anchor && f.pt) this.identify!.resnap(f.pt[0], f.pt[1])
+    this.setStep('review')
+  }
+
+  /** What SFARI's page holds, for Open to put back (null: no site and no work, so nothing an Open could
+   * cost). */
+  private sfariHeld(ws: Awaited<ReturnType<Tool['loadSfari']>>, s: typeof import('../session/sfari')): { page: SfariPage, pin: [number, number] | null, fn: number, step: string, saved: string | null } | null {
+    const d = this.basin?.delin ?? null
+    // (with no site there are still scenarios named and described, which are work)
+    if (!d && this.workFingerprint() === null) return null
+    const id = this.identify!
+    // the pick as the page holds it. While its lookup has still to find the point or the reach of a site
+    // a file brought (a file from before the reach was saved with the site), they are the saved site's own
+    let pt = id.snapped
+    let anchor = id.anchor
+    try {
+      if (d && !pt) pt = s.savedPoint(d)
+      if (d && !anchor) {
+        anchor = s.savedAnchor(d)
+        if (anchor) anchor = this.numberedAnchor(anchor, s.comid(anchor))
+      }
+    } catch {
+      // the page's own are held as they are
+    }
+    return { page: { d: d ?? {}, anchor, pt, evidence: ws.evidence, xs: ws.xsGeom, scenarios: ws.heldScenarios() },
+      pin: id.pinAt() ?? (pt ? [pt[0], pt[1]] : null), fn: ws.currentFn, step: this.step, saved: this.guard.held() }
+  }
+
+  /** The assessment that was on the page before an Open that could not finish, on it again as it was:
+   * its site, its pick, every scenario's entries, the function it showed, the step, and what counts as
+   * saved. False when it could not be put back either (the page stays cleared, and Open says so). */
+  private sfariPutBack(ws: Awaited<ReturnType<Tool['loadSfari']>>, b: NonNullable<ReturnType<Tool['sfariHeld']>>): boolean {
+    try {
+      this.sfariOnPage(ws, b.page, b.pin, b.fn)
+      this.guard.putBack(b.saved)
+      if (b.step !== 'review') this.setStep(b.step)
+      return true
+    } catch (err) {
+      console.warn('the assessment that was on the page could not be put back', err)
+      try {
+        this.clear()
+      } catch {
+        // the failure said is the one that stopped Open
+      }
+      return false
+    }
   }
 
   /** What the library says of the assessment an opened file names (session/deepOpened.ts LibraryFacts):
@@ -1001,6 +1166,8 @@ export class Tool {
       }
     }
     this.renderLegend()
+    // SFARI's worksheet has two lines of its own for the site, which follow the lookup as the pane's do
+    this.sfari?.sourceChanged()
   }
 
   /** Typed latitude and longitude (coord-entry.js): the map goes there and the point snaps. */
@@ -1152,7 +1319,9 @@ export class Tool {
         break
       case 'retry_streamcat':
       case 'retry_streamcat_ws':
-        this.basin?.invalidate()
+        // SFARI's Retry keeps the site, as the Shiny SFARI's does (_retry_lookup): dropped, the worksheet
+        // went on taking entries for no site, and Save wrote a file of entries and no site
+        if (this.key !== 'sfari') this.basin?.invalidate()
         this.identify?.retry()
         break
       case 'delineate':
