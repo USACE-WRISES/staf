@@ -229,19 +229,156 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   `tests/xsimage.test.ts` hold its layout to matplotlib's; `parity/xsimage_compare.py` compares the pixels.
 - **Files** (`src/files/`, `src/session/`): Save and Open, Get Forms and the report downloads, made in
   the page (the assessment file, CSV, GeoJSON, workbooks, the reportlab PDFs).
+- **Save and the leave-page guard** (`files/download.ts` `Built`, `session/guard.ts` `markSavedAs`,
+  `app/tool.ts` `saveText`, `tests/save-guard.test.ts`, 2026-12-24), in all three tools: the saved
+  work is what the file held, from the moment the browser has the file (the download worker, which
+  answers the tab that asked for it, is answered, or the file is saved from the page). The Shiny tools
+  mark the work saved before the file is written, and so did this app: a Save whose file could not be
+  made left the page with nothing to warn about. The site, the work and the file's text are taken
+  together, after every wait, so an entry made or a site picked while the file is on its way is not
+  counted as saved. What the page cannot know: what becomes of the file once the browser has it (a
+  save dialog cancelled, a full disk), and, once the worker has asked for a file, whether the tab it
+  answers is still open. SFARI's guard compares what is entered (`sfari/worksheet.ts` `enteredWork`):
+  an empty note, a rating taken back, a list of no photos and a record with nothing in it are the same
+  work as no entry at all, the same entries compare the same whatever order they were made in (a score
+  taken back and given again is the work it was), and a photo is told by its id and its size, so the
+  guard does not read every image through after every entry.
+- **SFARI's Clear score** (`sfari/markup.ts` `scoreCard`, `page/js/sfari/field-review.js`,
+  `page/css/sfari/styles.css`, `sfari/worksheet.ts` `fnscore_clear`, 2026-12-24), the web app's own: a
+  function's score can be taken back. A slider cannot be moved to no score, so a function once touched
+  stayed scored, and nothing on the page could undo it. The score card has a Clear score button at the
+  end of its head line while there is a score, so the slider's row is as wide as it was; its place is
+  kept while it is hidden. The function's note stays, and a record left with nothing in it goes (a
+  note typed and taken out again is nothing): the work is again what it was before the score was
+  given, and the page does not ask about it when it is left. Pressed from the keyboard, the slider
+  takes the focus the hidden button gives up; after a mouse click it does not, since an arrow key
+  would then score the function again. The Shiny SFARI has no such control, so `parity/copy_page.py
+  --check` lists the two page files as edited here.
+- **SFARI's slider: the score follows the card** (`page/js/sfari/field-review.js` `sendScore`,
+  2026-12-24), the web app's own. A browser reports a change of a slider only when a drag ends on
+  another value than it began on. An unscored slider rests at 8: dragged away and back in one drag,
+  the card read "8" and "scored" while the worksheet held no score, so the index, the count and the
+  saved file went without it. The score is now sent whenever it differs from what the worksheet has,
+  at the change and at the end of every gesture. And a press on the handle of an unscored slider,
+  where it rests, gives that score (before, nothing happened, and 8 could be given only by moving the
+  slider away and back in two moves). Only on the handle (`onHandle`): a press elsewhere on the track
+  is scored where the browser moves the handle to, and where a browser does not move it for a tap,
+  nothing is scored. "On the handle" is 16 pixels to each side of its middle, or half a score's width
+  of track where that is more, so that on a wide slider a press just beside the handle, which the
+  browser rounds to the score it rests at, counts too. A touch that turns into a scroll scores
+  nothing.
+- `parity/sfari_reopen_probe.py` drives a browser through SFARI's edit, save and reopen against a
+  build: it picks and delineates a site, rates and scores it, adds a photo, a copied scenario and a
+  blank one, saves, opens the file again and compares everything a person reads and the report's files;
+  edits on a page of its own (copies, a score given and taken back, the slider pressed and dragged
+  with the mouse, New and Delete asked and cancelled, Save, and whether the page would ask before it
+  is left); then opens some thirty files no
+  tool writes, visits every function of every scenario in each that opens, opens each report, saves,
+  and opens what Save wrote; chooses the ones that are to be refused over an open assessment; and
+  saves once with no capture, through the download worker, as the published app saves.
 - **What Open says** (`src/session/opened.ts`, `src/session/sfariOpened.ts`, `src/session/easiOpened.ts`,
   `src/session/deepOpened.ts`, 2026-12-23 and 24): the readers take a file as the Shiny readers do and
   never refuse a scenario list or an entry. A file the tools wrote opens as before, with nothing said.
   For a file changed by hand, damaged, or screened under another method, Open shows a dialog, "Opened
   with changes", naming what it left out or did not use. The Shiny tools say none of this.
-  `tests/opened.test.ts`, `tests/easi-opened.test.ts`, `tests/easi-reopen.test.ts`,
-  `tests/deep-opened.test.ts`.
+  `tests/opened.test.ts`, `tests/sfari-reopen.test.ts`, `tests/easi-opened.test.ts`,
+  `tests/easi-reopen.test.ts`, `tests/deep-opened.test.ts`. `tests/sfari-open-page.test.ts` runs
+  SFARI's Open, and Save in all three tools, on the page's own paths, and
+  `tests/sfari-open-site.test.ts` runs SFARI's Open with the real map parts on a real saved assessment
+  (`tests/sfari-page-harness.ts`, `tests/fixtures/sfari/mink-brook.json`).
   - In all three tools: a scenario the reader did not take (a repeated id, no id, a name that cannot be
     used, more than 10), a file saved on a scenario that was not read, and a missing or repeated
     Existing Conditions. The next Save would write the file without them.
   - In SFARI: a function score that is not a whole number from 0 to 15 is left blank, so the index is
     never worked out from it, and the saved value is named. The functions an older file marks Not
     Applicable are named too: the reader drops the mark, so each shows its saved score or is blank.
+  - Also in SFARI (`sfariOpened.ts`, `tests/sfari-reopen.test.ts`), each left out or left blank, and
+    named:
+    - a rating that is not one of SFARI's five or Not Applicable. The worksheet counted such a metric
+      as rated, and the report showed it as N/A;
+    - a note that is no text, photos that cannot be read, an entry among a metric's photos that is
+      no photo, an entry that is no record, and a scenario whose entries are no object. Each stopped a
+      function's page, or the report, when the assessor reached it, with nothing said, and after one
+      such stop the report no longer opened at all;
+    - an entry for a metric or a function SFARI does not have. The two metrics SFARI had until
+      2026-09-09 (`RETIRED_METRICS`) are named as what they were, with what the file holds for them
+      (the rating, the note's own words on one line, how many photos), so that it can be kept
+      elsewhere: a file saved before then is a file SFARI wrote, and Open leaves these entries out;
+    - desktop evidence that is no record, or holds something else where SFARI writes text, and a
+      record for a metric SFARI does not have. Evidence that cannot be read at all (every record, or
+      the whole of it) is left out, and pulled again where the file holds the site's StreamCat reach;
+      the dialog says that;
+    - a suggested rating that is none of the five SFARI suggests, which is no longer offered.
+
+    Whenever one of these is said, the dialog ends "Saving writes the file without what Open left out
+    or left blank." Not said, since nothing is left out: a photo that had no id of its own, or an
+    earlier photo's, is given one, so that its Remove takes it and no other.
+  - SFARI's count of scored functions takes in SFARI's own twenty and no other entry
+    (`sfari/markup.ts` `rollupRail`, `worksheet.ts` `anyScored`). Before, every entry with a score was
+    counted: a plan with two functions scored and eighteen entries under other names read "20 / 20
+    functions scored", with the report button marked as complete.
+  - A SFARI file that cannot be shown whole is refused before Open changes anything, as EASI's and
+    DEEP's are, and the reason stays up in a dialog, "File not opened" (`app/tool.ts` `NotOpened`): the
+    page goes on showing the assessment it showed, and a notice gone in six seconds would leave nothing
+    to say that the chosen file is not what is shown. Refused, in this order:
+    - a file that is not text (a workbook picked by mistake, an assessment saved again in another
+      encoding), and a file the reader refuses (another tool's, a newer format's, what is no JSON),
+      with the reader's own reason as a sentence. (EASI and DEEP say theirs in a notice.);
+    - a file that is no assessment at all (`sfariOpened.ts` `notAssessment`): it names no format, does
+      not say it is SFARI's, and holds no entries of SFARI's. The reader takes such a file as an older
+      SFARI file with nothing in it, as the Shiny reader does, so a report's GeoJSON or a library
+      bundle opened as an empty assessment over the one that was open, and the page said "Assessment
+      loaded". Every SFARI before the shared format wrote its name and both sets of entries, so
+      nothing else makes a file SFARI's: not a schema version (the library's bundles carry one), and
+      not a site, evidence, a cross-section or scenarios (its EASI project file holds "evidence");
+    - a site SFARI cannot read (`sfariOpened.ts` `siteUnreadable`): its point, its numbers, its names
+      and ids are shown, drawn and written as the file holds them, so a value of another kind (a
+      drainage area as text, half a point, a point that is no number, or two numbers that are no place
+      on the map) is named and the file refused.
+      Before, such a file opened, and the Basin card, the cross-section tool or the workbook then
+      stopped or wrote what is no value, with nothing said. A number that is no number refuses a file
+      only where SFARI reads one: the reader takes `NaN`, as Python's does, since a tool may write one
+      where a value could not be worked out;
+    - entries with no site to show them for;
+    - a site the map cannot draw (`app/tool.ts` `siteDrawable`): its outline (`app/basin.ts`
+      `drawable`), and its pick, the point's marker, the dashed route to a reach downstream and the
+      lines the pane reads for them (`app/identify.ts` `Identify.drawable`), each made once off the map.
+      (EASI's and DEEP's Open do not ask this of their pick: one that cannot be drawn stops theirs
+      while the file is put on the page, which clears it, as they were built to);
+    - anything the worksheet could not draw or write (`sfari/worksheet.ts` `drawCheck`): every
+      scenario's function pages, list, rail, report dialog, CSV and GeoJSON, then Get Forms' list, the
+      Compare dialog and the file Save writes, made once on a worksheet that is not on the page. The
+      check takes each photo's first bytes and not its image, so a file of many photos does not hold
+      the page still for seconds. Not made by the check: the PDFs and the workbook.
+
+    Before, a site whose latitude is text opened over the assessment that was on the page, and its
+    report then never opened, with nothing said. Should a file still stop while it is put on the page,
+    the assessment that was on the page is put back as it was, its unsaved work as unsaved as it was
+    (`sfariPutBack`): the pin where it stood, scenarios named and described on a page that has no site
+    yet, and the saved site's own point where the page's lookup had still to find it. Only when that
+    fails too is the page cleared, and Open says so, in the dialog as well. Entries that could not be
+    checked are not opened on trust either.
+  - SFARI's Retry of the StreamCat lookup keeps the site, on the worksheet and in the Identify pane
+    (`app/tool.ts` `retry_streamcat`), as the Shiny SFARI's does. Before, it dropped the delineation
+    while the worksheet stayed up: entries went on being taken for no site, and Save wrote a file of
+    entries and no site, which Open refuses. The worksheet's own two lines for the site (the engine's
+    and the lookup's, with its Retry) are drawn again whenever the lookup changes
+    (`sfari/worksheet.ts` `sourceChanged`): before, they were drawn with the worksheet and never
+    again, so a file whose reach had to be found again read "Finding the selected stream…" whatever
+    the lookup came to. On the worksheet the lines of a lookup that came to nothing do not send the
+    assessor to choose a stream again (`app/identify.ts` `lookupStatus`, `held`), as the Identify
+    pane's do: there a new pick clears the site and every entry with nothing asked. They say what is
+    not known, and Retry finds the stream again from the same point (`retry`).
+  - What SFARI's Open left out is said once: the file Save then writes holds none of it, and opens
+    with nothing more to say. A photo kept outside the file is the one thing said at each Open, since
+    it stays in the file.
+  - A report that cannot be drawn says so ("The report could not be shown."), and the next request is
+    answered. Before, the first failure left every later request for the report unanswered until the
+    page was loaded again. The cross-section tool says so too when it cannot open. And when the
+    scenario workbook cannot be put together, the single calculator served in its place is named for
+    what it is in a notice ("... holds Existing Conditions only, with no Summary"): one way there is a
+    scenario named as one of the calculator's own sheets (Instructions, Sheet1, Global, REFI Multiple
+    Score), which the scenario dialog does not refuse.
   - In EASI: a saved screening is shown as saved, each scenario scored again from the stored report
     with no new screening. The scoring method the file names for it is held against this EASI's.
     Another method, no method, or the same version from another package is said, with what is the
