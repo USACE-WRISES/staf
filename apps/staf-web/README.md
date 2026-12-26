@@ -243,6 +243,56 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   work as no entry at all, the same entries compare the same whatever order they were made in (a score
   taken back and given again is the work it was), and a photo is told by its id and its size, so the
   guard does not read every image through after every entry.
+- **Open asks before it replaces unsaved work** (`app/tool.ts` `confirmReplace`, `session/dialogs.ts`
+  `replaceDialog`, `session/guard.ts` `dirty`, 2026-12-26), in all three tools, the web app's own: the
+  Shiny tools put the file in place of the work with nothing asked, and so did this app. While the page
+  holds work the leave-page guard counts as unsaved, a file that has passed every check is held until
+  the assessor answers "Open this file?". The question names the tool and the file, says what the file
+  replaces, as New's question does, and that the way to keep the work is to cancel and Save. Cancel
+  (or Escape, or a click beside the question) leaves the page as it was, its work as unsaved as it
+  was. "Open the file" goes on: in DEEP to a Draft's own notice, where the file holds one. Nothing is
+  asked where nothing is unsaved, and nothing for a file that is refused, which would have replaced
+  nothing. A page cleared meanwhile (New, Clear) ends an Open that was asking, and so does the
+  question for another file. Only a press answers the question, once it has closed. Cancel, Escape
+  and a click beside it count from the moment it is on the page, also while it is still fading in,
+  and Cancel wins: it takes back an "Open the file" pressed in the same moment, and "Open the file"
+  does nothing once the question is closing. The question ends a report that was being prepared, as
+  New's question does, so that the report does not open in its place. A question that goes from the
+  page with no press was not answered, and comes back: when a dialog took its place (what the page
+  raises by itself, EASI's report when a screening ends meanwhile, DEEP's Draft notice for the page's
+  own site, "Watershed not available"; and About and Help, which the keyboard reaches until the
+  question holds the focus), once that dialog is closed; and when code closed it that closes whatever
+  dialog is open (another tool's Clear). The same holds one dialog on in the same Open: a Draft's
+  notice, and what Open says it left out ("Opened with changes"), are shown again when another dialog
+  took their place. The question waits for a dialog that is open, About and Help included. SFARI
+  holds the page for a put-back after the question, so what lands while the question is up is kept.
+  And SFARI's guard counts what the cross-section tool attached to the hydraulics metrics
+  (`sfari/worksheet.ts` `workFingerprint`): Save writes it, and before, Open and leaving the page
+  lost it with nothing asked. Tests: `tests/modal.test.ts` (on Bootstrap's own dialog, over
+  `tests/fake-dom.ts`),
+  `tests/dialog-sequences.test.ts` (sequences drawn at random), `tests/easi-open-page.test.ts`,
+  `tests/sfari-open-site.test.ts`, `tests/deep-open-page.test.ts`; `parity/open_asks_probe.py` holds
+  it in a browser in the three tools (seven checks a tool, About open before the question and
+  opened over it among them; one more in SFARI, a report asked for a moment before the file is
+  chosen; and one more in EASI with `--screening`, a file chosen while a screening runs). Not asked,
+  and as before: a new stream
+  picked on the Identify step and the pane's Clear, which put an empty page in place of the
+  assessment the same way; EASI's Delineate pressed again, which empties its worksheet; and DEEP's
+  Change and Use the Draft, which empty every measured value. As before too, EASI and SFARI do not
+  put two files chosen one after the other in order: the question is for the one whose checks end
+  last, and names it.
+  With it, the dialogs themselves (`shared/modal.ts`). Every dialog of the app is shown through it:
+  About, Help and the basin's "Watershed not available" each made a wrapper of their own before, so a
+  dialog they came up over was left behind, its backdrop over the page and the header. A dialog shown
+  in place of another tells that one so (`REPLACED`), and what waits for no dialog (`whenModalClosed`)
+  follows the dialog that took the open one's place. A button that closes its dialog through the app
+  (`removeModal`: New's, the question's, a Draft's notice, the basin's choice) closes it also when
+  pressed while the dialog is still fading in: Bootstrap ignores a hide during the fade, so "Open the
+  file" pressed in the dialog's first half second did nothing, and the others did their work and left
+  their dialog up. (Cancel, OK, Close and Escape are Bootstrap's own: in that half second they still
+  do nothing, and are pressed again. Open's question is the one dialog that takes them itself.) And a
+  dialog replaced part way through its fade leaves nothing on the page: Bootstrap's own next step for
+  it wrote the word "null" into the page, or stopped on an error.
 - **SFARI's Clear score** (`sfari/markup.ts` `scoreCard`, `page/js/sfari/field-review.js`,
   `page/css/sfari/styles.css`, `sfari/worksheet.ts` `fnscore_clear`, 2026-12-24), the web app's own: a
   function's score can be taken back. A slider cannot be moved to no score, so a function once touched
@@ -271,8 +321,8 @@ Delineate computes the watershed and the assessment reach in the browser, as eac
   build: it picks and delineates a site, rates and scores it, adds a photo, a copied scenario and a
   blank one, saves, opens the file again and compares everything a person reads and the report's files;
   edits on a page of its own (copies, a score given and taken back, the slider pressed and dragged
-  with the mouse, New and Delete asked and cancelled, Save, and whether the page would ask before it
-  is left); then opens some thirty files no
+  with the mouse, New and Delete asked and cancelled, Save, whether the page would ask before it
+  is left, and a file chosen over unsaved work, cancelled and then opened); then opens some thirty files no
   tool writes, visits every function of every scenario in each that opens, opens each report, saves,
   and opens what Save wrote; chooses the ones that are to be refused over an open assessment; and
   saves once with no capture, through the download worker, as the published app saves.

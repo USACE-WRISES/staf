@@ -1044,8 +1044,9 @@ async def edits(cdp: Cdp, url: str, path: Path, out: Path) -> dict:
     res["editAfterSave"] = json.loads(await cdp.js(f"{SCORE_JS}({a}, 6, 7)") or "null")
     await asyncio.sleep(0.5)
     res["warnAfterNextEdit"] = await cdp.js(GUARD_JS)
-    # a file chosen while the page holds unsaved work (recorded, not held to a result): whether anything
-    # is asked first, and what becomes of the work. A question is answered with its own Cancel.
+    # a file chosen while the page holds unsaved work: whether anything is asked first, and what becomes
+    # of the work. A question is answered with its own Cancel; then the file is chosen once more, and the
+    # question answered with "Open the file".
     held = [s["name"] for s in json.loads(await cdp.js(STATE_JS))["scenarios"]]
     t0 = await cdp.js("window.__easiProbe.now()")
     doc = await cdp.call("DOM.getDocument", depth=0)
@@ -1058,6 +1059,7 @@ async def edits(cdp: Cdp, url: str, path: Path, out: Path) -> dict:
         if d:
             asked = json.loads(d)
             await shot(cdp, out / "edits.open-over-unsaved.png")
+            await asyncio.sleep(0.8)                # (a dialog takes no Cancel while it is still fading in)
             await cdp.js(CLOSE_JS)
             break
         said = json.loads(await cdp.js("JSON.stringify(window.__easiProbe.notes())"))
@@ -1068,6 +1070,27 @@ async def edits(cdp: Cdp, url: str, path: Path, out: Path) -> dict:
     now = [s["name"] for s in json.loads(await cdp.js(STATE_JS))["scenarios"]]
     res["openOverUnsaved"] = {"scenariosBefore": held, "scenariosAfter": now, "asked": asked, "fileOpened": loaded, "workKept": now == held,
                               "wouldWarnAfter": await cdp.js(GUARD_JS)}
+    if asked and asked.get("title") == "Open this file?":
+        t1 = await cdp.js("window.__easiProbe.now()")
+        doc = await cdp.call("DOM.getDocument", depth=0)
+        node = await cdp.call("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector="#sfari-load_session")
+        await cdp.call("DOM.setFileInputFiles", files=[str(path.resolve())], nodeId=node["nodeId"])
+        again, opened, began = None, False, time.monotonic()
+        while time.monotonic() - began < 40:
+            await asyncio.sleep(0.5)
+            d = json.loads(await cdp.js(ep.DIALOG_JS) or "null")
+            if d and d.get("title") == "Open this file?" and again is None:
+                again = d
+                await cdp.js("document.getElementById('sfari-confirm_open').click()")
+                continue
+            said = json.loads(await cdp.js("JSON.stringify(window.__easiProbe.notes())"))
+            if any(n["at"] >= t1 and n["text"].startswith("Assessment loaded") for n in said):
+                opened = True
+                break
+        await asyncio.sleep(2.0)
+        await shot(cdp, out / "edits.open-over-unsaved.opened.png")
+        res["openOverUnsaved"]["opened"] = {"askedAgain": bool(again), "loaded": opened, "wouldWarn": await cdp.js(GUARD_JS),
+                                            "scenariosAfter": [s["name"] for s in json.loads(await cdp.js(STATE_JS))["scenarios"]]}
     res["errors"] = cdp.errors()
     res["scenariosAtStart"] = [s["name"] for s in state["scenarios"]]
     print(f"edits: copy {res['copyAdded'].get('shown')!r}, blank {res['blankAdded'].get('shown')!r}; clear {((res.get('clear') or {}).get('pressed'))}; "
@@ -1308,6 +1331,18 @@ def checks(res: dict) -> list:
                 f"after the drag the card reads {ca.get('score')!r}, {ca.get('band')!r}, {ca.get('footScore')!r}; the rail "
                 f"{(ab.get('rail') or {}).get('progress')!r} (before: {(b4.get('rail') or {}).get('progress')!r}); the saved file's record: {rec!r}; "
                 f"its page drawn again reads {((sd.get('drawnAgain') or {}).get('card') or {}).get('score')!r}")
+        ov = ed.get("openOverUnsaved")
+        if ov:
+            a = ov.get("asked") or {}
+            add("S10-12", "S10", "A file chosen while the page holds unsaved work is asked about first, and Cancel keeps the work",
+                a.get("title") == "Open this file?" and a.get("onTop") and ov.get("workKept") and not ov.get("fileOpened") and ov.get("wouldWarnAfter") is True,
+                (f"asked: {' '.join(a.get('lines') or [])[:200]} [{', '.join(a.get('buttons') or [])}]" if a else "nothing was asked")
+                + f"; the file opened: {ov.get('fileOpened')}; the scenarios kept: {ov.get('workKept')}; still unsaved: {ov.get('wouldWarnAfter')}")
+            op = ov.get("opened")
+            add("S10-13", "S10", "Asked again and told to open the file, the page opens it, and nothing is unsaved",
+                bool(op) and op.get("askedAgain") and op.get("loaded") and op.get("wouldWarn") is False and op.get("scenariosAfter") == ed.get("scenariosAtStart"),
+                f"loaded: {op.get('loaded')}; the scenarios: {op.get('scenariosAfter')}; unsaved: {op.get('wouldWarn')}" if op
+                else "there was no question to answer")
 
     # ---- S11: the saved file travels
     if saved:

@@ -338,6 +338,14 @@ async def race(cdp: Cdp, url: str, where: tuple, path: Path, out: Path) -> dict:
         await asyncio.sleep(0.5)
         await sort_requests()
         first = json.loads(await cdp.js(ep.DIALOG_JS) or "null")
+        if first and first.get("title") == "Open this file?" and "askedFirst" not in res:
+            # the page holds a site that is not saved, so Open asks before it replaces it: a person who
+            # means to open the file says so, and what the file's own notice is comes next
+            res["askedFirst"] = first
+            await cdp.js("document.getElementById('deep-confirm_open').click()")
+            await asyncio.sleep(1.0)
+            first = None
+            continue
         if first:
             break
     res["noticeOfFile"] = first
