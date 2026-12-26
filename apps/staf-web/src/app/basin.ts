@@ -7,7 +7,7 @@
 // as _draw_delineation draws it: the watershed (display-simplified) and the reach, the point on top,
 // the map framed as ipyleaflet's fit_bounds frames it; then the Basin card.
 import L from 'leaflet'
-import Modal from 'bootstrap/js/dist/modal'
+import { removeModal, showModalHtml } from '../shared/modal'
 import type { Anchor } from '../engine/anchor'
 import { delineateFromEngine, delineateOnlyEasi, delineateWithoutWatershed, type EasiData, geojsonBounds, type Result, stripGeometry } from '../engine/pipeline'
 import { displaySimplify } from '../engine/simplify'
@@ -450,12 +450,11 @@ export class Basin {
   }
 }
 
-/** A Shiny modal with Cancel and one action (ui.modal(..., footer=[modal_button, action], easy_close)). */
+/** A Shiny modal with Cancel and one action (ui.modal(..., footer=[modal_button, action], easy_close)),
+ * shown as every dialog of the app is (shared/modal.ts): the page raises it by itself, so it can come up
+ * over a dialog that is open, which is then told that it was replaced. */
 function showChoice(title: string, body: string, action: string, id: string, onAction: () => void): void {
-  document.getElementById('shiny-modal-wrapper')?.remove()
-  const wrapper = document.createElement('div')
-  wrapper.id = 'shiny-modal-wrapper'
-  wrapper.innerHTML = `<div id="shiny-modal" class="modal fade" tabindex="-1">
+  const el = showModalHtml(`<div id="shiny-modal" class="modal fade" tabindex="-1">
   <div class="modal-dialog">
     <div class="modal-content">
       <div class="modal-header">
@@ -470,14 +469,9 @@ function showChoice(title: string, body: string, action: string, id: string, onA
       </div>
     </div>
   </div>
-</div>`
-  document.body.appendChild(wrapper)
-  const el = wrapper.firstElementChild as HTMLElement
-  el.addEventListener('hidden.bs.modal', () => wrapper.remove())
-  const modal = new Modal(el)
+</div>`)
   el.querySelector(`#${id}`)?.addEventListener('click', () => {
-    modal.hide()
+    removeModal()
     onAction()
   })
-  modal.show()
 }

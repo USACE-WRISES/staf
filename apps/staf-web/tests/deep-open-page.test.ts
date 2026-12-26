@@ -18,35 +18,56 @@ const page = vi.hoisted(() => {
   const state: any = { current: null, log: [] as string[], timers: [] as (() => void)[] }
   const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
   const makeEl = (html: string) => {
-    const listeners: { type: string, fn: () => void, once: boolean }[] = []
+    const listeners: { type: string, fn: (e?: unknown) => void, once: boolean }[] = []
     const el: any = {
       html, title: text(/<h4 class="modal-title">([\s\S]*?)<\/h4>/.exec(html)?.[1] ?? ''), text: text(html), isConnected: true,
-      addEventListener(type: string, fn: () => void, opts?: any) { listeners.push({ type, fn, once: !!(opts && opts.once) }) },
-      fire(type: string) {
+      addEventListener(type: string, fn: (e?: unknown) => void, opts?: any) { listeners.push({ type, fn, once: !!(opts && opts.once) }) },
+      fire(type: string, event?: unknown) {
         for (const l of [...listeners]) {
           if (l.type !== type) continue
           if (l.once) listeners.splice(listeners.indexOf(l), 1)
-          l.fn()
+          l.fn(event)
         }
       },
+      /** the dialog's own Cancel pressed (a click on the button Bootstrap closes it with) */
+      cancel() { el.fire('click', { target: { closest: (s: string) => (s === '[data-bs-dismiss="modal"]' ? {} : null) } }) },
     }
     return el
   }
   return { state, makeEl }
 })
 
-// shared/modal.ts without Bootstrap: a dialog shown over an open one replaces it, and the old one's
-// "hidden" never fires; removeModal hides the open one, whose "hidden" fires once its fade is over (settle)
+// shared/modal.ts without Bootstrap: a dialog shown over an open one replaces it, and the old one hears
+// that it was replaced (its "hidden" never fires); removeModal hides the open one, whose "hidden" fires
+// once its fade is over (settle); what waits for no dialog follows the dialog that took the open one's
+// place. modal.test.ts holds the same on Bootstrap's own dialog.
 vi.mock('../src/shared/modal', async () => {
   const { outputHtml } = await import('../src/app/htm')
-  return {
-    showModal(tag: any) {
+  const REPLACED = 'replaced.staf.modal'
+  const whenModalClosed = (fn: () => void): void => {
+    const el = page.state.current
+    if (!el) {
+      fn()
+      return
+    }
+    let done = false
+    const then = (again: boolean) => () => {
+      if (done) return
+      done = true
+      if (again) whenModalClosed(fn)
+      else fn()
+    }
+    el.addEventListener('hidden.bs.modal', then(false), { once: true })
+    el.addEventListener(REPLACED, then(true), { once: true })
+  }
+  const show = (html: string): any => {
       const s = page.state
-      if (s.current) {
-        s.current.isConnected = false
+      const old = s.current
+      if (old) {
+        old.isConnected = false
         s.current = null
       }
-      const el = page.makeEl(outputHtml(tag))
+      const el = page.makeEl(html)
       s.current = el
       el.addEventListener('hidden.bs.modal', () => {
         if (s.current === el) {
@@ -55,17 +76,21 @@ vi.mock('../src/shared/modal', async () => {
         }
       })
       s.log.push(`dialog: ${el.title}`)
+      old?.fire(REPLACED)
       return el
-    },
+  }
+  return {
+    REPLACED,
+    showModal: (tag: any) => show(outputHtml(tag)),
+    showModalHtml: show,
     removeModal() {
       const el = page.state.current
-      if (el) page.state.timers.push(() => { if (el.isConnected) el.fire('hidden.bs.modal') })
+      if (!el) return
+      // (closing, then closed once its fade is over)
+      el.fire('hide.bs.modal')
+      page.state.timers.push(() => { if (el.isConnected) el.fire('hidden.bs.modal') })
     },
-    whenModalClosed(fn: () => void) {
-      const el = page.state.current
-      if (!el) fn()
-      else el.addEventListener('hidden.bs.modal', () => fn(), { once: true })
-    },
+    whenModalClosed,
   }
 })
 vi.mock('../src/app/notify', () => ({
@@ -153,7 +178,9 @@ function makeTool(src: any): any {
   t.loadDeep = async () => ws
   t.basin = { delin: null as Obj | null, drawable: () => true, invalidate() { this.delin = null }, restore(d: Obj) { this.delin = d; return true } }
   t.identify = { snapped: null as any, restore(point: any) { this.snapped = point }, resnap() {}, ready: () => true, clear() { this.snapped = null } }
-  t.guard = { markSaved() {}, soon() {} }
+  // (the leave-page guard: a test says whether the page holds unsaved work)
+  t.unsaved = false
+  t.guard = { markSaved() { t.unsaved = false }, soon() {}, dirty: () => t.unsaved }
   t.setStep = (step: string) => { t.step = step }
   t.sendCoverageCurrent = () => {}
   t.maybe = () => null
@@ -172,9 +199,9 @@ async function settle(): Promise<void> {
 }
 
 /** Open, as the header's Open runs it (its own notice for a file that is refused). */
-async function open(t: any, text: string): Promise<void> {
+async function open(t: any, text: string, name?: string): Promise<void> {
   try {
-    await t.openDeep(text)
+    await t.openDeep(text, name)
   } catch (err) {
     page.state.log.push(`notice (error): Could not load assessment: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -350,6 +377,272 @@ describe.skipIf(!have)("DEEP's Open on the page", () => {
     await late
     await settle()
     expect([holds(t), t.selectedRef]).toEqual(['nothing', null])
+  })
+
+  it('asks before a file replaces unsaved work: Cancel opens nothing, Open the file goes on, a refused file asks nothing', async () => {
+    const QUESTION = 'Open this file? DEEP holds work that is not saved. Opening the file replaces the delineation, the chosen assessment and every measured value. '
+      + 'To keep that work, cancel and use Save first. Cancel Open the file'
+    // Cancel
+    start()
+    let t = makeTool(source().src)
+    t.unsaved = true
+    const cancelled = open(t, saved(NEH, 10))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    expect(page.state.current.text.startsWith(QUESTION)).toBe(true)
+    expect(holds(t)).toBe('nothing')
+    page.state.current.cancel()
+    await settle()
+    await cancelled
+    await settle()
+    expect([holds(t), t.step, page.state.current, t.unsaved]).toEqual(['nothing', 'identify', null, true])
+    expect(page.state.log).toEqual(['dialog: Open this file?'])
+
+    // Open the file: the file is on the page, and nothing is unsaved
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const opened = open(t, saved(NEH, 10))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    t.input('confirm_open', 1)
+    await settle()
+    await opened
+    await settle()
+    expect([holds(t), t.step, t.unsaved]).toEqual([`${NEH}@v10`, 'measure', false])
+
+    // a Draft's file: the question first, then the Draft's own notice
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const draft = open(t, saved(NEH, 5))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    t.input('confirm_open', 1)
+    await settle()
+    await draft
+    expect(page.state.current.title).toBe('Draft assessment')
+    expect(holds(t)).toBe('nothing')
+    t.input('draft_accept', 1)
+    await settle()
+    expect(holds(t)).toBe(`${NEH}@v5`)
+
+    // a file that is refused asks nothing: it would have replaced nothing
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    await open(t, saved(NEH, 10, (doc) => {
+      const m = doc.toolData.assessment.metricsByFunction.flatMap((fn: Obj) => fn.metrics ?? []).find((x: Obj) => x.curve?.points?.length)
+      for (const p of m.curve.points) pySet(p, 'y', Number((1 - p.y).toFixed(6)), true)
+    }))
+    await settle()
+    expect(page.state.log).toEqual(['dialog: File not opened'])
+    expect(t.unsaved).toBe(true)
+
+    // Clear while the question is up: the Open that was asking opens nothing
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const dropped = open(t, saved(NEH, 10))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    t.clear()
+    await dropped
+    await settle()
+    expect([holds(t), t.step]).toEqual(['nothing', 'identify'])
+
+    // a second file chosen under the first one's question: the first is ended, the second asks
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const first = open(t, saved(NEH, 10))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    const second = open(t, saved(NEH, 9))
+    await settle()
+    await first
+    expect(page.state.current.title).toBe('Open this file?')
+    t.input('confirm_open', 1)
+    await settle()
+    await second
+    await settle()
+    expect(holds(t)).toBe(`${NEH}@v9`)
+
+    // an answer given while the second file's question is not on the page yet settles nothing: Cancel
+    // on the question, once it is up, still opens nothing
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const one = open(t, saved(NEH, 10))
+    await settle()
+    const two = open(t, saved(NEH, 9))                  // ends the first; its question waits for the first's to close
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0))
+    t.input('confirm_open', 1)
+    await settle()
+    await one
+    expect(page.state.current.title).toBe('Open this file?')
+    page.state.current.cancel()
+    await settle()
+    await two
+    await settle()
+    expect([holds(t), t.unsaved]).toEqual(['nothing', true])
+
+    // a later Open has begun (it is still reading its file) when the first one's question is answered
+    // with Open the file: the first was ended by the later one. It opens nothing, and a Draft's file
+    // does not raise its notice either
+    start()
+    t = makeTool(source().src)
+    t.unsaved = true
+    const ended = open(t, saved(NEH, 5))
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    t.openGen += 1                                      // (what a later Open does first)
+    t.input('confirm_open', 1)
+    await settle()
+    await ended
+    await settle()
+    expect([holds(t), page.state.current]).toEqual(['nothing', null])
+    expect(page.state.log).toEqual(['dialog: Open this file?'])
+  })
+
+  it("the question comes back when the page's own Draft notice took its place", async () => {
+    // the page looks up its own site, which only a Draft covers, and the Draft's bundle is slow; the page
+    // holds unsaved work, and a file is chosen meanwhile
+    start()
+    const slow = source(new RegExp(`${DRAFT_ONLY}-v1\\.deep\\.json$`))
+    const t = makeTool(slow.src)
+    withDraftSite(t)
+    t.unsaved = true
+    const lookup = t.resolveAssessment()
+    const opening = open(t, saved(NEH, 10), 'plan.json')
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    expect(page.state.current.text).toContain('Opening plan.json replaces the delineation, the chosen assessment and every measured value.')
+    // the lookup lands under the question: the page's own Draft notice takes the question's place
+    slow.release()
+    await lookup
+    await settle()
+    expect(page.state.current.title).toBe('Draft assessment')
+    expect(page.state.current.text).toMatch(/Acadian Plains and Hills/)
+    // (the question is not on the page: it cannot be answered meanwhile)
+    t.input('confirm_open', 1)
+    await settle()
+    expect([holds(t), page.state.current.title]).toEqual(['nothing', 'Draft assessment'])
+    // the notice closed with Cancel: the question is back (before: the Open was never answered, and
+    // nothing said that the chosen file was not opened)
+    page.state.current.fire('hidden.bs.modal')
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    expect(holds(t)).toBe('nothing')
+    t.input('confirm_open', 1)
+    await settle()
+    await opening
+    await settle()
+    expect([holds(t), t.step, page.state.current, t.unsaved]).toEqual([`${NEH}@v10`, 'measure', null, false])
+    expect(page.state.log).toEqual(['dialog: Open this file?', 'dialog: Draft assessment', 'dialog: Open this file?', 'notice (message): Assessment loaded. Resuming.'])
+
+    // Clear while the notice stands in the question's place: the Open is ended, and no question comes back
+    start()
+    const held = source(new RegExp(`${DRAFT_ONLY}-v1\\.deep\\.json$`))
+    const u = makeTool(held.src)
+    withDraftSite(u)
+    u.unsaved = true
+    const looking = u.resolveAssessment()
+    const dropped = open(u, saved(NEH, 10), 'plan.json')
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    held.release()
+    await looking
+    await settle()
+    expect(page.state.current.title).toBe('Draft assessment')
+    u.clear()
+    await settle()
+    await dropped
+    await settle()
+    expect([holds(u), u.step, page.state.current]).toEqual(['nothing', 'identify', null])
+    expect(page.state.log).toEqual(['dialog: Open this file?', 'dialog: Draft assessment'])
+  })
+
+  it("a Draft's file still opens when another dialog took the place of its notice: the notice comes back", async () => {
+    // (before: nothing heard that the notice was replaced, and the chosen file was never opened, with
+    // nothing said. The same Open one dialog on from its question)
+    const { showModal } = await import('../src/shared/modal') as any
+    const { openedDialog } = await import('../src/session/dialogs')
+    start()
+    const t = makeTool(source().src)
+    t.unsaved = true
+    const opening = open(t, saved(NEH, 5), 'draft-plan.json')
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    t.input('confirm_open', 1)
+    await settle()
+    await opening
+    expect(page.state.current.title).toBe('Draft assessment')
+    // a dialog of the page's own in the notice's place (as another tool's report when its screening ends)
+    const other = showModal(openedDialog(['A dialog shown in its place.']))
+    await settle()
+    expect([page.state.current.title, holds(t)]).toEqual(['Opened with changes', 'nothing'])
+    other.fire('hidden.bs.modal')                         // its OK
+    await settle()
+    expect([page.state.current.title, holds(t)]).toEqual(['Draft assessment', 'nothing'])
+    t.input('draft_accept', 1)
+    await settle()
+    expect([holds(t), t.step, t.unsaved]).toEqual([`${NEH}@v5`, 'measure', false])
+    expect(page.state.log.filter((l: string) => l.startsWith('dialog'))).toEqual(['dialog: Open this file?', 'dialog: Draft assessment', 'dialog: Opened with changes',
+      'dialog: Draft assessment'])
+  })
+
+  it("a version picked in Change that lands late closes its own dialog only: the question that came up meanwhile stays", async () => {
+    // Select pressed in Change, its version slow to read, Change cancelled; a file that had been chosen
+    // passes its checks, and its question comes up; then the version lands
+    expect(statusOf(NEH, 9)).not.toBe('draft')
+    start()
+    const slow = source(new RegExp(`${NEH}-v9\\.deep\\.json$`))
+    const t = makeTool(slow.src)
+    t.unsaved = true
+    t.covering = [{ assessmentId: NEH, assessmentName: 'Northeastern Highlands reference assessment', regionName: 'Northeastern Highlands', defaultRef: `${NEH}@v9`,
+      refs: [`${NEH}@v9`], lifecycleByRef: { [`${NEH}@v9`]: statusOf(NEH, 9) }, versionByRef: { [`${NEH}@v9`]: 9 }, referenceTierByRef: { [`${NEH}@v9`]: null },
+      hasCertified: false }]
+    t.input('change_assessment', 1)
+    await settle()
+    const change = page.state.current
+    expect(change.title).not.toBe('Open this file?')
+    const picking = t.pickAssessment(0)
+    await settle()
+    change.fire('hidden.bs.modal')                        // Change's own Cancel
+    await settle()
+    const opening = open(t, saved(NEH, 10), 'plan.json')
+    await settle()
+    expect(page.state.current.title).toBe('Open this file?')
+    const question = page.state.current
+    slow.release()
+    await picking
+    await settle()
+    // (before: the version's landing closed whatever dialog was open, the question here, which then
+    // counted as cancelled with nothing pressed)
+    expect([page.state.current === question, question.isConnected]).toEqual([true, true])
+    expect(page.state.log.filter((l: string) => l === 'dialog: Open this file?')).toHaveLength(1)
+    question.cancel()
+    await settle()
+    await opening
+    await settle()
+    expect(page.state.current).toBe(null)
+  })
+
+  it("through the header: the chosen file is named in DEEP's question", async () => {
+    start()
+    const t = makeTool(source().src)
+    t.unsaved = true
+    const bytes = new TextEncoder().encode(saved(NEH, 10))
+    const file = { name: 'neh-plan.json', arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }
+    const opening = t.openFile({ value: '', closest: () => null }, file)
+    for (let i = 0; i < 400 && page.state.current?.title !== 'Open this file?'; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(page.state.current.text).toContain('Opening neh-plan.json replaces the delineation, the chosen assessment and every measured value.')
+    page.state.current.cancel()
+    await settle()
+    await opening
+    await settle()
+    expect([holds(t), t.unsaved]).toEqual(['nothing', true])
   })
 
   it("the page's own Draft notice goes when a file opens under it", async () => {

@@ -12,26 +12,55 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 const page = vi.hoisted(() => ({ state: { current: null as any, log: [] as string[], sent: [] as [string, any][] } }))
 
+// shared/modal.ts without Bootstrap and without fades: a dialog closes the moment it is told to; one shown
+// over an open one takes its place, and the old one hears that (its "hidden" never comes); what waits
+// for no dialog follows the dialog that took the open one's place. modal.test.ts holds the fades.
 vi.mock('../src/shared/modal', async () => {
   const { outputHtml } = await import('../src/app/htm')
+  const REPLACED = 'replaced.staf.modal'
   // (what a person reads: the dialog's own script is not part of it)
   const text = (html: string) => html.replace(/<script[\s\S]*?<\/script>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-  return {
-    showModal(tag: any) {
-      const html = outputHtml(tag)
-      const listeners: { type: string, fn: () => void }[] = []
+  const whenModalClosed = (fn: () => void): void => {
+    const open = page.state.current
+    if (!open) {
+      fn()
+      return
+    }
+    let done = false
+    const then = (again: boolean) => () => {
+      if (done) return
+      done = true
+      if (again) whenModalClosed(fn)
+      else fn()
+    }
+    open.addEventListener('hidden.bs.modal', then(false))
+    open.addEventListener(REPLACED, then(true))
+  }
+  const show = (html: string): any => {
+      const listeners: { type: string, fn: (e?: unknown) => void }[] = []
+      const old = page.state.current
       const el: any = { html, text: text(html), title: text(/<h4 class="modal-title">([\s\S]*?)<\/h4>/.exec(html)?.[1] ?? ''), isConnected: true,
-        addEventListener(type: string, fn: () => void) { listeners.push({ type, fn }) },
+        addEventListener(type: string, fn: (e?: unknown) => void) { listeners.push({ type, fn }) },
+        fire(type: string, event?: unknown) { for (const l of listeners.filter((x) => x.type === type)) l.fn(event) },
+        /** closed: it is told that it is closing, then that it has closed, and hears nothing after */
         close() {
-          page.state.current = null
+          el.fire('hide.bs.modal')
+          if (page.state.current === el) page.state.current = null
           for (const l of listeners.splice(0)) if (l.type === 'hidden.bs.modal') l.fn()
-        } }
+        },
+        /** the dialog's own Cancel pressed (a click on the button Bootstrap closes it with) */
+        cancel() { el.fire('click', { target: { closest: (s: string) => (s === '[data-bs-dismiss="modal"]' ? {} : null) } }) } }
       page.state.current = el
       page.state.log.push(`dialog: ${el.title} :: ${el.text}`)
+      old?.fire(REPLACED)
       return el
-    },
+  }
+  return {
+    REPLACED,
+    showModal: (tag: any) => show(outputHtml(tag)),
+    showModalHtml: show,
     removeModal() { page.state.current?.close() },
-    whenModalClosed(fn: () => void) { fn() },
+    whenModalClosed,
   }
 })
 vi.mock('../src/app/notify', () => ({
@@ -91,20 +120,40 @@ const routed = (raw: any, more: (a: any) => void = () => {}) => {
   raw.delineation.ctx_inputs.siteAnchor = JSON.parse(JSON.stringify(a))
 }
 
-/** Open as the header's Open runs it: what Open throws is said as the page says it. */
-async function open(t: any, text: string): Promise<void> {
-  try {
-    await t.openSfari(text)
-  } catch (err) {
-    t.sayNotOpened(err)
+/** Open's question while the page holds unsaved work, as the log holds it (a file given with no name). */
+const asked = (file: string): string => `dialog: Open this file? :: Open this file? SFARI holds work that is not saved. Opening ${file} replaces the delineation and `
+  + 'every score, note and photo. To keep that work, cancel and use Save first. Cancel Open the file'
+const ASKED = asked('the file')
+
+/** Open as the header's Open runs it: what Open throws is said as the page says it. Where Open asks
+ * whether the file may replace unsaved work, ``answer`` is given as a person would give it (the file is
+ * opened unless a test says Cancel). */
+async function open(t: any, text: string, answer: 'open' | 'cancel' = 'open', name?: string): Promise<void> {
+  let done = false
+  const run = (async () => {
+    try {
+      await t.openSfari(text, name)
+    } catch (err) {
+      t.sayNotOpened(err)
+    }
+  })().finally(() => { done = true })
+  for (let i = 0; i < 400 && !done; i++) {
+    await new Promise((r) => setTimeout(r, 0))
+    const cur = page.state.current
+    if (cur?.title === 'Open this file?' && !cur.answered) {
+      cur.answered = true
+      if (answer === 'open') t.input('confirm_open', 1)
+      else cur.cancel()                                 // Cancel
+    }
   }
+  await run
   t.guard.check()
 }
 
 interface Over { t: any, map: Obj, before: string, parts: Obj, log: string[] }
 /** The saved file opened, one score changed so that there is unsaved work, and the worksheet on its
  * third function; then ``text`` opened over it. */
-async function over(text: string, prepare: (made: { t: any, map: Obj }) => void = () => {}): Promise<Over> {
+async function over(text: string, prepare: (made: { t: any, map: Obj }) => void = () => {}, answer: 'open' | 'cancel' = 'open', name?: string): Promise<Over> {
   const made = makeTool(mods)
   const { t, map } = made
   Object.assign(page.state, { current: null, log: [], sent: [] })
@@ -118,7 +167,7 @@ async function over(text: string, prepare: (made: { t: any, map: Obj }) => void 
   const parts = { delin: t.basin.delin, scenarios: t.sfari.scenarios, evidence: t.sfari.evidence, scores: t.sfari.functionScores }
   page.state.log = []
   prepare(made)
-  await open(t, text)
+  await open(t, text, answer, name)
   return { t, map, before, parts, log: page.state.log }
 }
 /** The page is the very page it was: the same objects, the same step, the same unsaved work. */
@@ -303,7 +352,9 @@ describe("SFARI's Open with a real site", () => {
     const again = makeTool(mods).t
     page.state.log = []
     await open(again, built.data)
-    expect(page.state.log).toEqual(['notice (message): Assessment loaded. Resuming.'])
+    // (its own page has no stream lines, so its lookup of the reach says so in a notice of its own)
+    expect(page.state.log).toContain('notice (message): Assessment loaded. Resuming.')
+    expect(page.state.log.filter((l: string) => l.startsWith('dialog'))).toEqual([])
     expect(holds(again)).toMatch(/^review \| Mink Brook \| 3 scenario/)
   })
 
@@ -364,7 +415,7 @@ describe("SFARI's Open with a real site", () => {
       t.identify.marker.setLatLng([43.7, -72.3])
       map.refuse = 1
     })
-    expect(o.log).toEqual([`dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
+    expect(o.log).toEqual([ASKED, `dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
     expect(o.t.identify.pinAt()).toEqual([43.7, -72.3])
     // an older file whose point was still being found (the stream lines never answer) when the next Open
     // stops: the page holds no point of its own yet, and the lookup runs again from the saved site's
@@ -395,7 +446,7 @@ describe("SFARI's Open with a real site", () => {
     expect(unsaved()).toBe(true)
     map.refuse = 1
     await open(t, SAVED)
-    expect(page.state.log).toEqual([`dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
+    expect(page.state.log).toEqual([ASKED, `dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
     expect(t.basin.delin).toBe(null)
     expect(t.step).toBe('identify')
     expect(t.sfari.scenarios.items.map((s: Obj) => [s.name, s.description])).toEqual([['Existing Conditions', 'Before the culvert is replaced.'], ['Culvert replaced', 'A plan.']])
@@ -435,7 +486,8 @@ describe("SFARI's Open with a real site", () => {
   it('puts the assessment that was on the page back, unsaved work and all, when a file still stops while it is put on the page', async () => {
     // (the map refuses the file's outline once: nothing Open checks beforehand can know)
     const o = await over(SAVED.replace('Mink Brook', 'Other Brook'), ({ map }) => { map.refuse = 1 })
-    expect(o.log).toEqual([`dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
+    // (the page held unsaved work, so Open asked first, and was told to open the file)
+    expect(o.log).toEqual([ASKED, `dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
     // what a person reads is as it was: the site, the scenario shown, the function shown, the changed score
     expect(holds(o.t)).toBe(o.before)
     expect(o.t.sfari.functionScores['catchment-hydrology'].score).toBe(2)
@@ -453,7 +505,7 @@ describe("SFARI's Open with a real site", () => {
 
   it('says the page was cleared when what was on it cannot be put back either', async () => {
     const o = await over(SAVED.replace('Mink Brook', 'Other Brook'), ({ map }) => { map.refuse = 99 })
-    expect(o.log).toEqual(['dialog: File not opened :: File not opened The file could not be shown, and the page was cleared (the saved site could not be drawn on the map). '
+    expect(o.log).toEqual([ASKED, 'dialog: File not opened :: File not opened The file could not be shown, and the page was cleared (the saved site could not be drawn on the map). '
       + `The assessment that was on the page could not be put back. ${NOT_OPENED} OK`])
     expect(holds(o.t)).toMatch(/^identify \| no site \| 1 scenario\(s\), shown Existing Conditions, function 1, 0 scored, 0 metric entries, 0 evidence records$/)
     expect(unsaved()).toBe(false)
@@ -485,6 +537,150 @@ describe("SFARI's Open with a real site", () => {
     t.sfari.input('xs_open_evt', {})
     await new Promise((r) => setTimeout(r, 50))
     expect(page.state.log).toEqual(['notice (error): The cross-section tool could not be opened.'])
+  })
+
+  it('asks before a file replaces unsaved work, and Cancel leaves the page as it was', async () => {
+    const other = changed((raw) => { raw.delineation.delineation.gnis_name = 'Other Brook' })
+    // Cancel: the page is the very page it was, its work as unsaved as it was, and nothing says "loaded"
+    const o = await over(other, () => {}, 'cancel', 'other-brook.json')
+    expect(o.log).toEqual([asked('other-brook.json')])
+    untouched(o)
+    // asked again for the same file, and told to open it: the file is on the page, and nothing is unsaved
+    page.state.log = []
+    await open(o.t, other, 'open', 'other-brook.json')
+    expect(page.state.log.map((l: string) => l.slice(0, 23))).toEqual(['dialog: Open this file?', 'notice (message): Asses'])
+    expect(holds(o.t)).toMatch(/^review \| Other Brook \| 3 scenario\(s\), shown Reconnected reach, function 1, 17 scored, /)
+    expect(unsaved()).toBe(false)
+    // with nothing unsaved, nothing is asked
+    page.state.log = []
+    await open(o.t, SAVED, 'cancel')
+    expect(page.state.log).toEqual(['notice (message): Assessment loaded. Resuming.'])
+    expect(holds(o.t)).toMatch(/^review \| Mink Brook \|/)
+    // work that is saved is not asked about either: an edit, Save with the file delivered, then Open
+    o.t.sfari.input('fnscore_set', { fid: 'catchment-hydrology', score: 5 })
+    o.t.guard.check()
+    expect(unsaved()).toBe(true)
+    const built = await o.t.saveText()
+    built.delivered()
+    expect(unsaved()).toBe(false)
+    page.state.log = []
+    await open(o.t, other, 'cancel')
+    expect(page.state.log).toEqual(['notice (message): Assessment loaded. Resuming.'])
+  })
+
+  it('asks nothing for a file it refuses, and names the file as text', async () => {
+    // a file that is refused was never going to replace anything: no question, with unsaved work on the page
+    const o = await over('{"type":"FeatureCollection","features":[]}', () => {}, 'cancel', 'report.geojson')
+    expect(o.log).toEqual([`dialog: File not opened :: File not opened This is not a SFARI assessment file. ${NOT_OPENED} OK`])
+    untouched(o)
+    // a name that holds markup is shown as its letters
+    const named = await over(SAVED.replace('Mink Brook', 'Other Brook'), () => {}, 'cancel', '<b>bold</b> & "plan".json')
+    // (written into the dialog as text: the stand-in page shows the markup's own escapes)
+    expect(named.log.length).toBe(1)
+    expect(named.log[0]).toContain('Opening &lt;b&gt;bold&lt;/b&gt; &amp; &quot;plan&quot;.json replaces the delineation and every score, note and photo.')
+    untouched(named)
+  })
+
+  it('through the header: the chosen file is named in the question, and a cleared page ends an Open that was asking', async () => {
+    const { t } = makeTool(mods)
+    Object.assign(page.state, { current: null, log: [], sent: [] })
+    await open(t, SAVED)
+    t.sfari.input('fnscore_set', { fid: 'catchment-hydrology', score: 2 })
+    t.guard.check()
+    expect(unsaved()).toBe(true)
+    page.state.log = []
+    const bytes = new TextEncoder().encode(SAVED.replace('Mink Brook', 'Other Brook'))
+    const file = { name: 'other-brook.json', arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }
+    const opening = t.openFile({ value: '', closest: () => null }, file)
+    for (let i = 0; i < 200 && page.state.current?.title !== 'Open this file?'; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(page.state.current.text).toContain('Opening other-brook.json replaces the delineation and every score, note and photo.')
+    // New, confirmed, while the question is up: the page is cleared, and the Open that was asking opens nothing
+    t.input('confirm_new', 1)
+    await opening
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(holds(t)).toMatch(/^identify \| no site \| 1 scenario\(s\), shown Existing Conditions, function 1, 0 scored, /)
+    expect(page.state.log.filter((l: string) => l.startsWith('notice'))).toEqual([])
+  })
+
+  it('puts back the page as it was when the question was answered: what landed while it was up is kept', async () => {
+    // (the question is asked before the page is held for a put-back, never after: an entry that lands
+    // while it is up, as a lookup's value does, is not lost to a file that then stops part way)
+    const { t, map } = makeTool(mods)
+    Object.assign(page.state, { current: null, log: [], sent: [] })
+    await open(t, SAVED)
+    t.sfari.input('fnscore_set', { fid: 'catchment-hydrology', score: 2 })
+    t.guard.check()
+    expect(unsaved()).toBe(true)
+    page.state.log = []
+    map.refuse = 1                                        // the map will refuse the file's outline, once
+    const run = (async () => {
+      try {
+        await t.openSfari(SAVED, 'other.json')
+      } catch (err) {
+        t.sayNotOpened(err)
+      }
+    })()
+    for (let i = 0; i < 400 && page.state.current?.title !== 'Open this file?'; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(page.state.current?.title).toBe('Open this file?')
+    // while the question is up: another score lands, and another function is shown
+    t.sfari.input('fnscore_set', { fid: 'reach-inflow', score: 14 })
+    t.sfari.input('nav_jump', { i: 4 })
+    const before = holds(t)
+    expect(before).toMatch(/shown Reconnected reach, function 5, /)
+    t.input('confirm_open', 1)
+    await run
+    t.guard.check()
+    expect(page.state.log).toEqual([asked('other.json'), `dialog: File not opened :: File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`])
+    expect(holds(t)).toBe(before)
+    expect([t.sfari.functionScores['catchment-hydrology'].score, t.sfari.functionScores['reach-inflow'].score, t.sfari.currentFn]).toEqual([2, 14, 4])
+    expect(unsaved()).toBe(true)
+  })
+
+  it("counts the cross-section tool's attached results as unsaved work: Open asks before a file replaces them", async () => {
+    const DEPTH = 'low-flow-baseflow-dynamics-low-flow-depth'
+    const other = changed((raw) => { raw.delineation.delineation.gnis_name = 'Other Brook' })
+    const { t } = makeTool(mods)
+    Object.assign(page.state, { current: null, log: [], sent: [] })
+    await open(t, SAVED)
+    expect([t.guard.dirty(), unsaved()]).toEqual([false, false])
+    const before = JSON.parse((await t.saveText()).data).toolData.evidence[DEPTH]
+    // the Cross-section hydraulics tool, opened from a hydraulics function's page: the assessor's own
+    // numbers in its boxes, then "Attach results to hydraulics metrics"
+    t.sfari.input('xs_open_evt', {})
+    for (let i = 0; i < 200 && page.state.current?.title !== 'Cross-section hydraulics'; i++) await new Promise((r) => setTimeout(r, 5))
+    expect(page.state.current?.title).toBe('Cross-section hydraulics')
+    const boxes: Record<string, string> = { xs_slope: '0.0042', xs_nchan: '0.04', xs_nover: '0.07', xs_targetq: '180', xs_d50: '45' }
+    for (const [id, v] of Object.entries(boxes)) (document.getElementById(`sfari-${id}`) as any).value = v
+    page.state.log = []
+    t.sfari.input('xs_attach_evt', {})
+    t.guard.check()
+    expect(page.state.log).toEqual(['notice (message): Cross-section results attached to the hydraulics metrics.'])
+    page.state.current?.close()                           // the tool's dialog closed
+    const after = JSON.parse((await t.saveText()).data).toolData.evidence[DEPTH]
+    expect(after.value_text).toMatch(/^modeled max depth /)
+    expect(after.value_text).not.toBe(before?.value_text)
+    // they are work Save writes, so they count as unsaved (before: Open replaced them with nothing asked,
+    // and the page could be left with nothing said)
+    expect([t.guard.dirty(), unsaved()]).toEqual([true, true])
+    // another file chosen: asked, and Cancel keeps them
+    page.state.log = []
+    await open(t, other, 'cancel', 'other-brook.json')
+    expect(page.state.log).toEqual([asked('other-brook.json')])
+    expect(JSON.parse((await t.saveText()).data).toolData.evidence[DEPTH].value_text).toBe(after.value_text)
+    expect(unsaved()).toBe(true)
+    // saved, the file with the browser: nothing is unsaved, and Open asks nothing
+    const built = await t.saveText()
+    built.delivered()
+    expect([t.guard.dirty(), unsaved()]).toEqual([false, false])
+    // and the file Save wrote opens with nothing unsaved (its attached results are the saved work)
+    page.state.log = []
+    await open(t, built.data, 'cancel', 'mink-brook.json')
+    expect(page.state.log).toEqual(['notice (message): Assessment loaded. Resuming.'])
+    expect([t.guard.dirty(), unsaved()]).toEqual([false, false])
+    expect(JSON.parse((await t.saveText()).data).toolData.evidence[DEPTH].value_text).toBe(after.value_text)
+    page.state.log = []
+    await open(t, other, 'cancel', 'other-brook.json')
+    expect(page.state.log).toEqual(['notice (message): Assessment loaded. Resuming.'])
   })
 
   it('knows a pick that can be shown from one that cannot, off the map and off the page', () => {

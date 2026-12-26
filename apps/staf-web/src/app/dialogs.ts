@@ -2,19 +2,17 @@
 //
 // Their text is each tool's (written in its app.py, staf_workbook web.info_dialog); it is captured
 // from the running Shiny app into content/dialogs.json by parity/capture.py --app shiny.
-import Modal from 'bootstrap/js/dist/modal'
 import dialogs from './content/dialogs.json'
 import { esc, type ToolKey } from './markup'
+import { showModalHtml } from '../shared/modal'
 
 type Which = 'about' | 'help'
 const TEXT = dialogs as Record<ToolKey, Record<Which, { title: string, body: string } | null>>
 
-/** A Shiny modal (``ui.modal(..., easy_close=True, footer=ui.modal_button("Close"))``). */
+/** A Shiny modal (``ui.modal(..., easy_close=True, footer=ui.modal_button("Close"))``), shown as every
+ * dialog of the app is (shared/modal.ts): it takes the place of one that is open, and that one is told. */
 export function showModal(title: string, body: string): void {
-  document.getElementById('shiny-modal-wrapper')?.remove()
-  const wrapper = document.createElement('div')
-  wrapper.id = 'shiny-modal-wrapper'
-  wrapper.innerHTML = `<div id="shiny-modal" class="modal fade" tabindex="-1">
+  showModalHtml(`<div id="shiny-modal" class="modal fade" tabindex="-1">
   <div class="modal-dialog">
     <div class="modal-content">
       <div class="modal-header">
@@ -26,11 +24,7 @@ export function showModal(title: string, body: string): void {
       </div>
     </div>
   </div>
-</div>`
-  document.body.appendChild(wrapper)
-  const el = wrapper.firstElementChild as HTMLElement
-  el.addEventListener('hidden.bs.modal', () => wrapper.remove())
-  new Modal(el).show()
+</div>`)
 }
 
 /** About or Help for a tool. */

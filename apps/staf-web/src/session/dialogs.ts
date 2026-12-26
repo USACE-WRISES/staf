@@ -23,6 +23,21 @@ export function newDialog(ns: string, clears: string): Tag {
   })
 }
 
+/** Open's question while the page holds unsaved work: "Open this file?", Cancel and "Open the file"
+ * (``confirm_open``). It names the tool (the question can come up after another tool was switched to),
+ * the chosen file and what goes (``clears``: what the tool's New clears). The web app's own: the Shiny
+ * tools put the file in place of the work with nothing asked. */
+export function replaceDialog(ns: ToolKey, name: string, clears: string): Tag {
+  // (a long name with nothing to break it at would run out of the dialog)
+  const file = name ? `<strong class="text-break">${md(name)}</strong>` : 'the file'
+  const text = `<p>${ns.toUpperCase()} holds work that is not saved. Opening ${file} replaces ${md(clears)}. `
+    + 'To keep that work, cancel and use <strong>Save</strong> first.</p>\n'
+  return modal(new HTML(text), {
+    title: 'Open this file?', easyClose: true,
+    footer: new TagList(modalButton('Cancel'), actionButton(`${ns}-confirm_open`, 'Open the file', 'btn-danger')),
+  })
+}
+
 /** What Open left out of the file it read (the lines of opened.ts and sfariOpened.ts), one paragraph a
  * line, with OK. A dialog, since the worksheet a file opens onto lies over the page's notifications. */
 export function openedDialog(notes: string[]): Tag {

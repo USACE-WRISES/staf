@@ -2,6 +2,7 @@
 // the page whether its work differs from the last Save or Open ({dirty, ns} on "staf-unsaved"), and the
 // page warns before it is left while any tool is dirty. A tool's work is a fingerprint of the parts its
 // app.py _work_fp names (null: nothing to lose); it is taken again shortly after anything changes.
+// (SFARI's has one part more than the Shiny tool's: what the cross-section tool attached.)
 import { pyDumps } from '../app/pyjson'
 import * as shim from '../app/shim'
 import { sha256Hex } from '../files/bytes'
@@ -50,11 +51,17 @@ export class UnsavedGuard {
     this.timer = setTimeout(() => this.check(), 150)
   }
 
+  /** Whether the work differs from the last Save or Open: what the page would ask about before it is
+   * left, and what Open asks about before it replaces it. */
+  dirty(): boolean {
+    const fp = this.work()
+    return fp !== null && fp !== this.saved
+  }
+
   check(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    const fp = this.work()
-    const dirty = fp !== null && fp !== this.saved
+    const dirty = this.dirty()
     if (dirty === this.sent) return
     this.sent = dirty
     shim.send('staf-unsaved', { dirty, ns: this.ns })

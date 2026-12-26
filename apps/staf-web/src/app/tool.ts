@@ -25,10 +25,10 @@ import { shownTool } from './shell'
 import { type Networks, StreamLayers } from './streams'
 import { flowlineAt, type FlowlineRecord } from '../engine/bundle'
 import { type Built, registerDownload } from '../files/download'
-import { CLEARS, newDialog, notOpenedDialog, openedDialog } from '../session/dialogs'
+import { CLEARS, newDialog, notOpenedDialog, openedDialog, replaceDialog } from '../session/dialogs'
 import { AssessmentFileError, readText } from '../session/file'
 import { stateFingerprint, UnsavedGuard } from '../session/guard'
-import { removeModal, showModal, whenModalClosed } from '../shared/modal'
+import { removeModal, REPLACED, showModal, whenModalClosed } from '../shared/modal'
 import { resolveSiteRegions } from '../engine/ecoregion'
 
 const FLOWLINE_COLOR = '#1f6feb'
@@ -434,6 +434,7 @@ export class Tool {
     this.covering = []
     this.resolveGen += 1               // a lookup still under way was for the site just cleared
     this.openGen += 1                  // and so was an Open, or a choice of assessment, still under way
+    this.replaceAsked?.answer(false)   // and an Open still asking whether to replace the work
     this.pageEpoch += 1
     this.draftPending = null
     this.setStep('identify')
@@ -452,23 +453,117 @@ export class Tool {
   /** What Open left out of the file it just read, in a dialog the assessor closes (the worksheet a file
    * opens onto lies over the page's notifications). A file read whole shows nothing. The dialog waits
    * for one that is still closing (a Draft's notice just accepted), and ``then`` runs once it is closed,
-   * or at once when there is nothing to say. */
+   * or at once when there is nothing to say. Should another dialog take its place before it is closed
+   * (another tool's question that waited for the same dialog), it is shown again once that one is
+   * closed: before, it was never read, and ``then`` never ran. It says nothing once the page holds
+   * another file, or none. */
   private sayOpened(notes: string[], then?: () => void): void {
     if (!notes.length) {
       then?.()
       return
     }
-    whenModalClosed(() => {
+    const epoch = this.pageEpoch       // (the file it speaks of is the one on the page now)
+    const show = (): void => {
+      if (epoch !== this.pageEpoch) return
       const el = showModal(openedDialog(notes))
+      let closing = false
+      el.addEventListener('hide.bs.modal', () => { closing = true }, { once: true })
       if (then) el.addEventListener('hidden.bs.modal', () => then(), { once: true })
+      el.addEventListener(REPLACED, () => {
+        // (replaced while it was closing: it had been read)
+        if (closing) then?.()
+        else whenModalClosed(show)
+      }, { once: true })
+    }
+    whenModalClosed(show)
+  }
+
+  /** Open's question, once a file has passed every check and is about to go on the page: while the page
+   * holds unsaved work (the leave-page guard's own measure of it), the file would take its place, so the
+   * assessor is asked first, as New asks. Resolves true where nothing is unsaved, or on "Open the file",
+   * once the question has closed; false on Cancel, on Escape or a click beside it, and when a later
+   * question or a cleared page takes its place. Only a press answers it: a question that goes from the
+   * page any other way is asked again, be it another dialog shown in its place or code that closes
+   * whatever dialog is open (another tool's Clear). A file that is refused is refused before this, with no
+   * question. The web app's own: the Shiny tools open the file with nothing asked. (Of two files chosen
+   * one after the other, the question is for the one whose checks end last, and names it: EASI and
+   * SFARI do not put two Opens in order, as before.) */
+  private confirmReplace(name: string): Promise<boolean> {
+    if (!this.guard.dirty()) return Promise.resolve(true)
+    // (an earlier question still waiting is ended: its file is not the one being asked about now)
+    const earlier = this.replaceAsked
+    if (earlier) {
+      earlier.answer(false)
+      if (earlier.shown) removeModal()
+    }
+    return new Promise((resolve) => {
+      const asked = { yes: false, shown: false, closing: false, dismissed: false, answer: (yes: boolean) => {
+        if (this.replaceAsked !== asked) return
+        this.replaceAsked = null
+        resolve(yes)
+      } }
+      this.replaceAsked = asked
+      const ask = (): void => {
+        if (this.replaceAsked !== asked) return
+        this.cancelReport()             // a report being prepared must not take the question's place (as New's)
+        const el = showModal(replaceDialog(this.key, name, CLEARS[this.key]))
+        asked.shown = true
+        asked.yes = false
+        asked.closing = false
+        asked.dismissed = false
+        el.addEventListener('hide.bs.modal', () => { asked.closing = true }, { once: true })
+        // Cancel wins. Cancel, Escape and a click beside the question are taken here as well as by
+        // Bootstrap, which takes none of them while the question is still fading in: each takes back
+        // an "Open the file" pressed just before it, closes the question once it has appeared, and
+        // stands whatever is pressed after it. ("Open the file" comes through the page's listener:
+        // input 'confirm_open'.)
+        const dismiss = (): void => {
+          asked.dismissed = true
+          asked.yes = false
+          removeModal()
+        }
+        let downOn: unknown = null
+        el.addEventListener('mousedown', (e) => { downOn = e.target })
+        el.addEventListener('click', (e) => {
+          const t = e.target as { closest?: (selector: string) => unknown } | null
+          // (a click beside the question is one that began there too, as Bootstrap has it)
+          if ((t === el && downOn === el) || t?.closest?.('[data-bs-dismiss="modal"]')) dismiss()
+        })
+        el.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') dismiss() })
+        // Answered once it has closed (what Open shows next does not cut into its fade), and only by a
+        // press. A question that closed with none was closed by code that closes whatever dialog is open
+        // (another tool's Clear, a choice of assessment landing late): it is asked again.
+        el.addEventListener('hidden.bs.modal', () => {
+          if (asked.yes || asked.dismissed) asked.answer(asked.yes)
+          else {
+            asked.shown = false
+            whenModalClosed(ask)
+          }
+        }, { once: true })
+        // A dialog took the question's place all the same: one the page raised by itself (the report of a
+        // screening that ended meanwhile, a Draft's notice for the page's own site, "Watershed not
+        // available"), or About or Help reached by the keyboard. The question is still to be answered,
+        // and comes back once that dialog is closed. Unless Cancel, Escape or a click beside it had
+        // been its answer: the file is not asked about a second time.
+        el.addEventListener(REPLACED, () => {
+          asked.shown = false
+          if (asked.dismissed) asked.answer(false)
+          else whenModalClosed(ask)
+        }, { once: true })
+      }
+      whenModalClosed(ask)
     })
   }
+  /** Open's question while it waits: whether it is on the page, whether it is closing, whether the
+   * assessor dismissed it, its answer so far, and what settles it */
+  private replaceAsked: { yes: boolean, shown: boolean, closing: boolean, dismissed: boolean, answer: (yes: boolean) => void } | null = null
 
   /** The changes an Open makes to the page, all or none. ``apply`` puts an opened file on the page. If it
    * stops part way, the page would hold some of the file and some of what was there before, and Save
    * would write the two as one file: neither is kept. The page is cleared and the failure thrown on, for
    * Open to say. (Open itself replaces what was on the page, so nothing is lost that it would have kept.) */
   private putOnPage(apply: () => void): void {
+    this.pageEpoch += 1                // (whatever still waits to speak of the page as it was is ended)
     try {
       apply()
     } catch (err) {
@@ -584,9 +679,9 @@ export class Tool {
       return
     }
     try {
-      if (this.key === 'easi') await this.openEasi(text)
-      else if (this.key === 'sfari') await this.openSfari(text)
-      else await this.openDeep(text)
+      if (this.key === 'easi') await this.openEasi(text, file.name)
+      else if (this.key === 'sfari') await this.openSfari(text, file.name)
+      else await this.openDeep(text, file.name)
     } catch (err) {
       this.sayNotOpened(err)
     }
@@ -616,7 +711,7 @@ export class Tool {
    * report. What the file's screening ran under and what Open did not use are said in a dialog
    * (session/easiOpened.ts), as SFARI's and DEEP's Open say theirs: the Shiny EASI's twelve-second
    * notice is easy to miss, and says nothing of what Save then writes. */
-  private async openEasi(text: string): Promise<void> {
+  private async openEasi(text: string, name = ''): Promise<void> {
     const ws = await this.loadEasi().catch((err) => {
       // with the data host out of reach a browser says only that the fetch failed, each in its own words
       if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message)) {
@@ -651,6 +746,8 @@ export class Tool {
       console.warn('EASI: the saved screening cannot be shown', err)
       throw new Error('the saved screening cannot be shown.')
     }
+    // the file can be opened: asked first, while the page holds unsaved work
+    if (!(await this.confirmReplace(name))) return
     this.putOnPage(() => {
       this.cancelReport()
       this.basin!.invalidate()                   // late results of the last pick are dropped
@@ -687,7 +784,7 @@ export class Tool {
    * opens such a file, and a function's page or the report then stops with nothing said when the
    * assessor reaches it. Should a file still stop while it is put on the page, the assessment that was
    * on the page is put back as it was. */
-  private async openSfari(text: string): Promise<void> {
+  private async openSfari(text: string, name = ''): Promise<void> {
     const ws = await this.loadSfari()
     const [s, { hasEntries, notAssessment, sfariOpened, siteUnreadable }, { drawCheck }] = await Promise.all([import('../session/sfari'),
       import('../session/sfariOpened'), import('../tools/sfari/worksheet')])
@@ -740,6 +837,8 @@ export class Tool {
       throw new NotOpened(['SFARI cannot show part of this file.'])
     }
     const file: SfariPage = { d, anchor, pt, evidence: opened.evidence, xs: st.cross_section, scenarios: opened.scenarios }
+    // the file can be opened: asked first, while the page holds unsaved work
+    if (!(await this.confirmReplace(name))) return
     // what the page holds now, should the file still stop part way (the checks above are made off the page)
     const before = this.sfariHeld(ws, s)
     try {
@@ -849,7 +948,7 @@ export class Tool {
    * The file's assessment is held against the library before anything is scored (session/deepOpened.ts):
    * the Shiny DEEP takes the file's word for which published version it holds. One that is not what the
    * file says it is, is not opened, and the reason stays up in a dialog. */
-  private async openDeep(text: string): Promise<void> {
+  private async openDeep(text: string, name = ''): Promise<void> {
     // (Open waits on the worksheet's code and on the library: a file chosen after this one, or Clear,
     // meanwhile, is what the page is to hold, and this Open stops before it changes anything)
     const mine = ++this.openGen
@@ -882,6 +981,9 @@ export class Tool {
       throw new Error('the saved assessment cannot be shown.')
     }
     const file = { ...st, assessment: opened.assessment, scenarios: opened.scenarios }
+    // the file can be opened: asked first, while the page holds unsaved work (a later Open, or Clear,
+    // meanwhile ends this one, as above)
+    if (!(await this.confirmReplace(name)) || mine !== this.openGen) return
     // a Draft's notice first; Cancel leaves the work on screen as it is. (The file goes on the page once
     // the notice is accepted, after Open itself has returned: a failure then is said here.)
     this.throughDraftNotice(opened.assessment, () => {
@@ -967,8 +1069,10 @@ export class Tool {
   private openChange(): void {
     this.cancelReport()
     this.coveringShown = this.covering
-    showModal(changeDialog(this.coveringShown, this.selectedRef))
+    this.changeEl = showModal(changeDialog(this.coveringShown, this.selectedRef))
   }
+  /** the Change dialog, while it is the one that was last opened */
+  private changeEl: HTMLElement | null = null
 
   /** A card's Select (_make_pick_handler): the version its chooser shows. */
   private async pickAssessment(i: number): Promise<void> {
@@ -976,7 +1080,8 @@ export class Tool {
     if (!entry) return
     const select = document.getElementById(`deep-assess_ver_${i}`) as HTMLSelectElement | null
     const ref = select?.value || entry.defaultRef
-    if (await this.loadRefIntoState(ref || entry.defaultRef)) removeModal()
+    // (the version can land after Change was cancelled: the dialog then open is not this one's to close)
+    if (await this.loadRefIntoState(ref || entry.defaultRef) && this.changeEl?.isConnected) removeModal()
   }
 
   /** _load_ref_into_state: the version loaded, its values empty, the scenarios reset. A Draft waits for
@@ -1007,22 +1112,42 @@ export class Tool {
    * visit: then show the notice, and Use the Draft runs it. True when it ran now. ``open``: the notice
    * is for a file being opened. The page's own notice (a lookup for the site that was on the page,
    * landing late) never takes its place: Use the Draft would then take the page's Draft, and the file
-   * would never open, with nothing said. */
+   * would never open, with nothing said. Another dialog that takes the notice's place before it is
+   * answered does not answer it: the notice comes back once that dialog is closed. */
   private throughDraftNotice(raw: Record<string, any> | null, proceed: () => void, open = false): boolean {
     if (this.draftAccepted || lifecycleStatus(raw ?? {}) !== 'draft') {
       proceed()
       return true
     }
     const up = this.draftPending
-    if (!open && up?.open && up.el.isConnected) return false
+    // (a file's notice is pending while it is on the page, and while it waits to come back)
+    if (!open && up?.open) return false
     this.cancelReport()               // a finishing report must not replace the notice
     const r = raw ?? {}
     const el = showModal(draftNotice(r.assessmentName || r.assessmentId || '', versionOf(r)))
     const pending = { run: proceed, open, el }
     this.draftPending = pending
     // Cancel answers the notice: nothing waits on it any more
+    let closing = false
+    el.addEventListener('hide.bs.modal', () => { closing = true }, { once: true })
     el.addEventListener('hidden.bs.modal', () => {
       if (this.draftPending === pending) this.draftPending = null
+    }, { once: true })
+    // Another dialog took the notice's place (one the page raised by itself, About or Help by the
+    // keyboard). Before, a file's Open ended there with nothing said, since nothing heard of it. The
+    // notice was not answered, unless it was closing on Cancel, and is shown again once that dialog is
+    // closed, if it is still the one waited on (a cleared page, or a file opened meanwhile, ends it).
+    el.addEventListener(REPLACED, () => {
+      if (this.draftPending !== pending) return
+      if (closing) {
+        this.draftPending = null
+        return
+      }
+      whenModalClosed(() => {
+        if (this.draftPending !== pending) return
+        this.draftPending = null
+        this.throughDraftNotice(raw, proceed, open)
+      })
     }, { once: true })
     return false
   }
@@ -1360,6 +1485,17 @@ export class Tool {
       case 'nav_new':
         this.navNew()
         break
+      case 'confirm_open': {
+        // "Open the file": the question closes, and Open goes on once it has. Only the question that is
+        // on the page can be answered, and not once it is closing or was dismissed: a Cancel pressed
+        // first stands
+        const asked = this.replaceAsked
+        if (asked?.shown && !asked.closing && !asked.dismissed) {
+          asked.yes = true
+          removeModal()
+        }
+        break
+      }
       case 'confirm_new':
         this.clear()
         break

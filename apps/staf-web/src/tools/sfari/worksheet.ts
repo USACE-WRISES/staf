@@ -35,7 +35,7 @@ import { pyClone } from '../../app/pyjson'
 import * as sfariSession from '../../session/sfari'
 import { scenarioSet, scenariosBlock } from '../../session/file'
 import { stateFingerprint } from '../../session/guard'
-import { type Evidence, type EngineState, mergePulledEvidence, pull, type PullData } from './evidence'
+import { type Evidence, type EngineState, mergePulledEvidence, pull, type PullData, XS_MANNING_SOURCE } from './evidence'
 import { FN_BY_ID, FN_IDS, likertToScore, METRICS_BY_FN, type Scored, scoreAssessment } from './method'
 import {
   fnNav, type FunctionRecord, metricRow, type MetricRecord, output, rollupRail, scoreCard, stepper, suggestionLine, HYDRAULICS_FNS,
@@ -221,14 +221,19 @@ export class SfariWorksheet {
     return sfariSession.dump(delin ?? {}, this.evidence, this.xsGeom, this.sessionScenarios())
   }
 
-  /** _work_fp: the site and every scenario's entries (null: nothing to lose). */
+  /** _work_fp: the site and every scenario's entries, and, the web app's own, what the cross-section
+   * tool attached to the hydraulics metrics (null: nothing to lose). */
   workFingerprint(delin: Record<string, any> | null): string | null {
     const dd = (delin ?? {}).delineation ?? {}
     const s = this.scenarios
     if (!Object.keys(dd).length && !this.hasEntries() && !s.hasAlternatives() && !s.baseline.description) return null
     const site = ['nhdplusid', 'comid', 'snapped_lat', 'snapped_lon'].map((k) => dd[k] ?? null)
     const rows = this.scenarioEntries().map(([sc, e]) => [sc.id, sc.name, sc.description, enteredWork(e)])
-    return stateFingerprint(site, rows)
+    // (what the cross-section tool attached to a metric is the assessor's too: it comes of a slope, a
+    // roughness and a discharge typed in, and Save writes it. The evidence the page pulls by itself is not)
+    const attached = Object.entries(this.evidence).filter(([, e]) => e?.source === XS_MANNING_SOURCE)
+      .map(([mid, e]) => [mid, e.value_text ?? null] as [string, unknown]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    return stateFingerprint(site, rows, attached)
   }
 
   /** Open (_load_session's part): the pulled evidence (no pull runs again), the hydraulics geometry and

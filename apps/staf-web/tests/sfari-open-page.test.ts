@@ -24,17 +24,19 @@ const page = vi.hoisted(() => {
   const state: any = { current: null, log: [] as string[], timers: [] as (() => void)[], sent: [] as [string, any][] }
   const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
   const makeEl = (html: string) => {
-    const listeners: { type: string, fn: () => void, once: boolean }[] = []
+    const listeners: { type: string, fn: (e?: unknown) => void, once: boolean }[] = []
     const el: any = {
       html, title: text(/<h4 class="modal-title">([\s\S]*?)<\/h4>/.exec(html)?.[1] ?? ''), text: text(html), isConnected: true,
-      addEventListener(type: string, fn: () => void, opts?: any) { listeners.push({ type, fn, once: !!(opts && opts.once) }) },
-      fire(type: string) {
+      addEventListener(type: string, fn: (e?: unknown) => void, opts?: any) { listeners.push({ type, fn, once: !!(opts && opts.once) }) },
+      fire(type: string, event?: unknown) {
         for (const l of [...listeners]) {
           if (l.type !== type) continue
           if (l.once) listeners.splice(listeners.indexOf(l), 1)
-          l.fn()
+          l.fn(event)
         }
       },
+      /** the dialog's own Cancel pressed (a click on the button Bootstrap closes it with) */
+      cancel() { el.fire('click', { target: { closest: (s: string) => (s === '[data-bs-dismiss="modal"]' ? {} : null) } }) },
     }
     return el
   }
@@ -44,14 +46,31 @@ const page = vi.hoisted(() => {
 // shared/modal.ts without Bootstrap, as deep-open-page.test.ts has it
 vi.mock('../src/shared/modal', async () => {
   const { outputHtml } = await import('../src/app/htm')
-  return {
-    showModal(tag: any) {
+  const REPLACED = 'replaced.staf.modal'
+  const whenModalClosed = (fn: () => void): void => {
+    const el = page.state.current
+    if (!el) {
+      fn()
+      return
+    }
+    let done = false
+    const then = (again: boolean) => () => {
+      if (done) return
+      done = true
+      if (again) whenModalClosed(fn)
+      else fn()
+    }
+    el.addEventListener('hidden.bs.modal', then(false), { once: true })
+    el.addEventListener(REPLACED, then(true), { once: true })
+  }
+  const show = (html: string): any => {
       const s = page.state
-      if (s.current) {
-        s.current.isConnected = false
+      const old = s.current
+      if (old) {
+        old.isConnected = false
         s.current = null
       }
-      const el = page.makeEl(outputHtml(tag))
+      const el = page.makeEl(html)
       s.current = el
       el.addEventListener('hidden.bs.modal', () => {
         if (s.current === el) {
@@ -60,17 +79,21 @@ vi.mock('../src/shared/modal', async () => {
         }
       })
       s.log.push(`dialog: ${el.title}`)
+      old?.fire(REPLACED)
       return el
-    },
+  }
+  return {
+    REPLACED,
+    showModal: (tag: any) => show(outputHtml(tag)),
+    showModalHtml: show,
     removeModal() {
       const el = page.state.current
-      if (el) page.state.timers.push(() => { if (el.isConnected) el.fire('hidden.bs.modal') })
+      if (!el) return
+      // (closing, then closed once its fade is over)
+      el.fire('hide.bs.modal')
+      page.state.timers.push(() => { if (el.isConnected) el.fire('hidden.bs.modal') })
     },
-    whenModalClosed(fn: () => void) {
-      const el = page.state.current
-      if (!el) fn()
-      else el.addEventListener('hidden.bs.modal', () => fn(), { once: true })
-    },
+    whenModalClosed,
   }
 })
 vi.mock('../src/app/notify', () => ({
@@ -158,13 +181,28 @@ async function settle(): Promise<void> {
   }
 }
 
-/** Open, as the header's Open runs it: what Open throws is said as the page says it. */
+/** Open, as the header's Open runs it: what Open throws is said as the page says it. Where Open asks
+ * whether the file may replace unsaved work, the answer is "Open the file" (sfari-open-site.test.ts holds
+ * the question itself, and Cancel). */
 async function open(t: any, text: string): Promise<void> {
-  try {
-    await t.openSfari(text)
-  } catch (err) {
-    t.sayNotOpened(err)
+  let done = false
+  const run = (async () => {
+    try {
+      await t.openSfari(text)
+    } catch (err) {
+      t.sayNotOpened(err)
+    }
+  })().finally(() => { done = true })
+  for (let i = 0; i < 400 && !done; i++) {
+    await new Promise((r) => setTimeout(r, 0))
+    const cur = page.state.current
+    if (cur?.title === 'Open this file?' && !cur.answered) {
+      cur.answered = true
+      t.input('confirm_open', 1)
+      for (const fade of page.state.timers.splice(0)) fade()      // (the question's fade over)
+    }
   }
+  await run
   t.guard.check()
 }
 const NOT_OPENED = 'Nothing was opened, and the file itself is unchanged.'
@@ -318,7 +356,8 @@ describe("SFARI's Open and Save on the page", () => {
     t.basin.refuse = 1
     await open(t, changed((raw) => { raw.delineation.delineation.gnis_name = 'Another reach' }))
     await settle()
-    expect(page.state.log).toEqual(['dialog: File not opened'])
+    // (the page held unsaved work, so Open asked first, and was told to open the file)
+    expect(page.state.log).toEqual(['dialog: Open this file?', 'dialog: File not opened'])
     expect(read(page.state.current.html)).toBe(`File not opened SFARI cannot show part of this file. ${NOT_OPENED} OK`)
     expect(t.basin.delin).toBe(before.delin)
     expect(t.sfari.evidence).toBe(before.evidence)

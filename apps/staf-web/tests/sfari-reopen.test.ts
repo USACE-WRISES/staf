@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { outputHtml } from '../src/app/htm'
 import * as sfari from '../src/session/sfari'
 import { hasEntries, notAssessment, readableEvidence, sfariOpened, siteUnreadable, validRating } from '../src/session/sfariOpened'
+import { XS_MANNING_SOURCE } from '../src/tools/sfari/evidence'
 import { rollupRail, scoreCard } from '../src/tools/sfari/markup'
 import { FN_BY_ID, FN_IDS, LIKERT_NA, LIKERT_ORDER, METRICS_BY_FN, METRICS_BY_ID, scoreAssessment } from '../src/tools/sfari/method'
 import files from './fixtures/files_ref.json'
@@ -647,6 +648,45 @@ describe('a file that can be shown whole', () => {
       const t0 = performance.now()
       for (let i = 0; i < 20; i++) ws.workFingerprint(d)
       expect(performance.now() - t0).toBeLessThan(1500)
+    })
+
+    it('counts what the cross-section tool attached as work to save, and never the evidence the page pulls by itself', () => {
+      const { ws, d } = sheet(textOf(MAIN))
+      const saved = ws.workFingerprint(d)
+      const [mid, other] = Object.keys(ws.evidence)
+      // evidence the page pulled: pulled again with another value, or gone, the work is the same
+      ws.evidence = { ...ws.evidence, [mid]: { ...ws.evidence[mid], value_text: 'pulled again' } }
+      expect(ws.workFingerprint(d)).toBe(saved)
+      const { [mid]: _one, [other]: _two, ...rest } = ws.evidence
+      ws.evidence = rest
+      expect(ws.workFingerprint(d)).toBe(saved)
+      // a result the assessor attached from the cross-section tool is work, told by its metric and by what it says
+      const attached = (metric: string, text: string): Obj => ({ metric_id: metric, value_text: text, source: XS_MANNING_SOURCE })
+      ws.evidence = { ...rest, [mid]: attached(mid, 'modeled max depth 1.2 ft') }
+      const one = ws.workFingerprint(d)
+      expect(one).not.toBe(saved)
+      ws.evidence = { ...rest, [mid]: attached(mid, 'modeled max depth 1.4 ft') }
+      expect(ws.workFingerprint(d)).not.toBe(one)
+      ws.evidence = { ...rest, [other]: attached(other, 'modeled max depth 1.2 ft') }
+      expect(ws.workFingerprint(d)).not.toBe(one)
+      // the same results are the same work whatever order they are held in
+      ws.evidence = { ...rest, [mid]: attached(mid, 'a'), [other]: attached(other, 'b') }
+      const two = ws.workFingerprint(d)
+      ws.evidence = { [other]: attached(other, 'b'), ...rest, [mid]: attached(mid, 'a') }
+      expect(ws.workFingerprint(d)).toBe(two)
+      // taken away again, the work is what was saved
+      ws.evidence = rest
+      expect(ws.workFingerprint(d)).toBe(saved)
+      // and on a page that holds a site and no entry at all, they are work just the same
+      const bare = sheet(changed((raw) => {
+        for (const s of raw.scenarios.items) s.state = { metric_scores: {}, function_scores: {} }
+        raw.scenarios.items = raw.scenarios.items.slice(0, 1)
+        raw.scenarios.active = raw.scenarios.items[0].id
+      }))
+      expect(bare.ws.hasEntries()).toBe(false)
+      const empty = bare.ws.workFingerprint(bare.d)
+      bare.ws.evidence = { ...bare.ws.evidence, [mid]: attached(mid, 'modeled max depth 1.2 ft') }
+      expect(bare.ws.workFingerprint(bare.d)).not.toBe(empty)
     })
 
     it('is in the head line of every function\'s card, hidden while there is no score with its place kept', () => {
